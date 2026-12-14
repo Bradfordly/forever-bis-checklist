@@ -322,11 +322,11 @@ describe("UI", function()
       t.game.templates.BasicFrameTemplateWithInset = false
       bis("")
       local frame = t.mainFrame()
-      assert.is_nil(frame.template)
+      assert.is_nil(rawget(frame, "template"))
       assert.is_true(frame:IsShown())
       local close
       for _, w in ipairs(t.frames) do
-        if w.parent == frame and w.template == "UIPanelCloseButton" then close = w end
+        if rawget(w, "parent") == frame and rawget(w, "template") == "UIPanelCloseButton" then close = w end
       end
       assert.is_table(close)
       assert.are.equal("Fixture Hood", t.row("Fixture Hood").name.text)
