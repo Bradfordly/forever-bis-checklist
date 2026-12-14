@@ -3,64 +3,161 @@
 -- in combat.
 --
 -- Every row shows its slot and the list's name for the item as soon as the window is built, before anything
--- asks the game for data, so a failure later on can never leave the window empty. Building and refreshing
--- run through Api.Guard, which prints any error in chat: the game hides Lua errors by default.
+-- asks the game for data, so a failure later on can never leave the window empty. Errors are caught and printed
+-- in chat (the game hides Lua errors by default): every time for a typed command, once for automatic work.
 
 local _, ns = ...
 local Core, Data, Api = ns.Core, ns.Data, ns.Api
 
+local NAME = "BisChecklistFrame"
 local ROW_HEIGHT = 38 -- 16 rows: the window is 678 px tall, so it fits a 768 px screen
 local WIDTH = 660
 local TEMPLATE = "BasicFrameTemplateWithInset"
 local TODO_COLOR = "ffff8040"
-local NOT_IN_GAME = "notingame"
+local GREY = "ff9d9d9d"
+local REFRESH_DELAY = 0.2 -- seconds: item loads arrive in a burst when the window opens
+local WINDOW_EVENTS = {
+  "PLAYER_REGEN_DISABLED", "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED", "ITEM_DATA_LOAD_RESULT",
+  "GET_ITEM_INFO_RECEIVED",
+}
 
+-- Statuses the window adds to Core's: an item ID the game turned down, and an item whose count the game could not
+-- give (so whether the player has it is not known).
+local NOT_IN_GAME = "notingame"
+local UNCHECKED = "unchecked"
+
+local STATUS_TEXT = { [NOT_IN_GAME] = "Not in game", [UNCHECKED] = "Can't check" }
 local STATUS_COLOR = {
   [Core.EQUIPPED] = "ff40ff40",
   [Core.BAGS] = "ffffd100",
   [Core.BANK] = "ff40c0ff",
   [Core.MISSING] = "ffff4040",
-  [Core.UNKNOWN] = "ff9d9d9d",
+  [Core.UNKNOWN] = GREY,
   [NOT_IN_GAME] = "ffff8040",
+  [UNCHECKED] = GREY,
 }
 
 -- Item quality colours (poor to heirloom), as the game draws item names.
 local QUALITY_COLOR = {
-  [0] = "ff9d9d9d", [1] = "ffffffff", [2] = "ff1eff00", [3] = "ff0070dd",
+  [0] = GREY, [1] = "ffffffff", [2] = "ff1eff00", [3] = "ff0070dd",
   [4] = "ffa335ee", [5] = "ffff8000", [6] = "ffe6cc80", [7] = "ff00ccff",
 }
 
-local function colored(status)
-  local text = status == NOT_IN_GAME and "Not in game" or Core.StatusText(status)
-  return "|c" .. STATUS_COLOR[status] .. text .. "|r"
+local function statusText(status)
+  return STATUS_TEXT[status] or Core.StatusText(status)
 end
 
--- Item IDs the server said it does not know (ITEM_DATA_LOAD_RESULT with success false).
-local notInGame = {}
--- The list by item ID, for the tooltip line and to tell our items' load events from the rest.
+local function colored(status)
+  return "|c" .. STATUS_COLOR[status] .. statusText(status) .. "|r"
+end
+
+-- The list by item ID (for the tooltip line, and to pick our items' load events out of the rest), and its IDs.
 local itemIndex = Core.IndexByItemID(Data.list)
-ns.notInGame = notInGame
+local itemIDs = Core.ItemIDs(Data.list)
+
+-- True while a typed slash command runs: its errors are always printed; automatic work prints each error once.
+local typing = false
+local function guard(what, fn, ...)
+  if typing then return Api.Guard(what, fn, ...) end
+  return Api.GuardOnce(what, fn, ...)
+end
+
+-- --- Item loads -------------------------------------------------------------------------------------------
+-- Item IDs the server turned down (ITEM_DATA_LOAD_RESULT with false). Recorded by a listener of its own that
+-- starts with the first load request and stays for the session, so /bis check knows the answer with the window
+-- closed. It only records; the window redraws on its own events.
+local notInGame = {}
+
+-- Records one load result for an item on the list. Returns false for any other item.
+local function recordLoad(itemID, success)
+  if type(itemID) ~= "number" or not itemIndex[itemID] then return false end
+  if success == false then notInGame[itemID] = true else notInGame[itemID] = nil end
+  return true
+end
+
+local loadWatcher
+local function watchLoads()
+  if loadWatcher then return end
+  local f = CreateFrame("Frame")
+  f:SetScript("OnEvent", function(_, _, itemID, success)
+    Api.GuardOnce("recording an item load", recordLoad, itemID, success)
+  end)
+  f:RegisterEvent("ITEM_DATA_LOAD_RESULT")
+  loadWatcher = f
+end
+
+-- Asks the game to load every listed item it has not loaded, except IDs it has already turned down.
+local function requestItems()
+  watchLoads()
+  for _, id in ipairs(itemIDs) do
+    if not notInGame[id] then Api.RequestItem(id) end
+  end
+end
+
+-- --- What the player has ----------------------------------------------------------------------------------
+
+-- The snapshot of the player's gear, bags and bank, or nil when reading it failed. Counts the game could not give
+-- are reported here.
+local function readSnapshot()
+  local snap
+  guard("reading your gear and bags", function() snap = Api.Snapshot(itemIDs) end)
+  if snap and snap.failed then
+    for id, err in pairs(snap.failed) do Api.Report("counting item " .. id, err, not typing) end
+  end
+  return snap
+end
+
+-- Core's rows with the window's statuses on top: an item not owned whose ID the game turned down is Not in game;
+-- an item whose count could not be read is Can't check, not Missing.
+local function currentRows(snap)
+  local rows = Core.Rows(Data.list, snap)
+  for _, row in ipairs(rows) do
+    local id = row.entry.itemID
+    if type(id) == "number" and not Core.IsOwned(row.status) then
+      if notInGame[id] then
+        row.status = NOT_IN_GAME
+      elseif not snap or (snap.failed and snap.failed[id]) then
+        row.status = UNCHECKED
+      end
+    end
+  end
+  return rows
+end
+
+local function summaryText(rows)
+  local n = { owned = 0, [Core.MISSING] = 0, [Core.UNKNOWN] = 0, [NOT_IN_GAME] = 0, [UNCHECKED] = 0 }
+  for _, row in ipairs(rows) do
+    if Core.IsOwned(row.status) then
+      n.owned = n.owned + 1
+    else
+      n[row.status] = n[row.status] + 1
+    end
+  end
+  local text = ("Owned %d of %d   Missing %d   Unknown item %d"):format(
+    n.owned, #rows, n[Core.MISSING], n[Core.UNKNOWN])
+  if n[NOT_IN_GAME] > 0 then text = text .. ("   Not in game %d"):format(n[NOT_IN_GAME]) end
+  if n[UNCHECKED] > 0 then text = text .. ("   Can't check %d"):format(n[UNCHECKED]) end
+  return text
+end
 
 -- The item's name as the game has it, in its quality colour, or the list's name until the game has loaded it.
+-- When the game's name differs from the list's, the list's follows in grey: one of the two is wrong.
 local function displayName(e)
   if type(e.itemID) ~= "number" then return e.name end
   local name, quality = Api.ItemName(e.itemID)
   if not name then return e.name end
   local color = quality and QUALITY_COLOR[quality]
-  return color and ("|c" .. color .. name .. "|r") or name
+  local text = Api.Escape(name)
+  if color then text = "|c" .. color .. text .. "|r" end
+  if name ~= e.name then text = text .. " |c" .. GREY .. "(list: " .. e.name .. ")|r" end
+  return text
 end
 
-local function statusOf(row)
-  local id = row.entry.itemID
-  if row.status == Core.MISSING and type(id) == "number" and notInGame[id] then return NOT_IN_GAME end
-  return row.status
-end
+-- --- The window -------------------------------------------------------------------------------------------
 
-local function requestItems()
-  for _, id in ipairs(Core.ItemIDs(Data.list)) do Api.RequestItem(id) end
-end
-
-local frame, header, rows
+local frame, header, rows -- set once the window is fully built
+-- What a failed build made, so the next try carries on with it instead of making a second window.
+local partial = { rows = {}, parts = {} }
 
 local function showRowTooltip(self)
   local e = self.entry
@@ -82,57 +179,74 @@ local function hideRowTooltip()
   GameTooltip:Hide()
 end
 
--- The window's frame. The template gives it a border, a title bar and a close button; if the client does not
--- have it, a plain dark frame with the standard close button stands in.
-local function newWindow(height)
-  local f
-  if Api.HasTemplate(TEMPLATE) then
-    f = CreateFrame("Frame", "BisChecklistFrame", UIParent, TEMPLATE)
-  else
-    f = CreateFrame("Frame", "BisChecklistFrame", UIParent)
-    local bg = f:CreateTexture(nil, "BACKGROUND")
-    bg:SetPoint("TOPLEFT")
-    bg:SetPoint("BOTTOMRIGHT")
-    bg:SetColorTexture(0, 0, 0, 0.85)
-    local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-    close:SetPoint("TOPRIGHT")
-  end
-  f:SetSize(WIDTH, height)
+-- A dark background and the standard close button, for a frame made without the template.
+local function decorate(f)
+  local bg = f:CreateTexture(nil, "BACKGROUND")
+  bg:SetPoint("TOPLEFT")
+  bg:SetPoint("BOTTOMRIGHT")
+  bg:SetColorTexture(0, 0, 0, 0.85)
+  local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+  close:SetPoint("TOPRIGHT")
+end
+
+-- The window's frame, hidden. The template gives it a border, a title bar and a close button (its CloseButton). If
+-- the client refuses the template, or makes the frame without it, a plain dark frame stands in.
+local function newWindow()
+  local ok, f = pcall(CreateFrame, "Frame", NAME, UIParent, TEMPLATE)
+  local templated = ok and f ~= nil and type(f.CloseButton) == "table"
+  if not (ok and f) then f = CreateFrame("Frame", NAME, UIParent) end
+  f:Hide()
+  if not templated then decorate(f) end
   return f
 end
 
-local function buildRow(f, i)
-  local top = -52 - (i - 1) * ROW_HEIGHT
-  -- An invisible frame over the row shows the full source and TODO on hover.
-  local r = CreateFrame("Frame", nil, f)
-  r:SetPoint("TOPLEFT", 10, top + 2)
-  r:SetSize(WIDTH - 20, ROW_HEIGHT)
-  r:EnableMouse(true)
-  r:SetScript("OnEnter", showRowTooltip)
-  r:SetScript("OnLeave", hideRowTooltip)
-
-  r.slot = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  r.slot:SetPoint("TOPLEFT", 4, -2)
-  r.slot:SetWidth(80)
-  r.slot:SetJustifyH("LEFT")
-  r.name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  r.name:SetPoint("TOPLEFT", 88, -2)
-  r.name:SetWidth(430)
-  r.name:SetJustifyH("LEFT")
-  r.status = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  r.status:SetPoint("TOPRIGHT", -4, -2)
-  r.status:SetJustifyH("RIGHT")
+-- Builds row i, carrying on from what a failed try left in parts.
+local function buildRow(f, i, parts)
+  if not parts.frame then
+    -- An invisible frame over the row shows the full source and TODO on hover.
+    local r = CreateFrame("Frame", nil, f)
+    r:SetPoint("TOPLEFT", 10, -50 - (i - 1) * ROW_HEIGHT)
+    r:SetSize(WIDTH - 20, ROW_HEIGHT)
+    r:EnableMouse(true)
+    r:SetScript("OnEnter", function(self) Api.GuardOnce("showing a row tooltip", showRowTooltip, self) end)
+    r:SetScript("OnLeave", function() Api.GuardOnce("hiding a row tooltip", hideRowTooltip) end)
+    parts.frame = r
+  end
+  local r = parts.frame
+  local function text(key, font, setup)
+    if parts[key] then return end
+    local fs = r:CreateFontString(nil, "OVERLAY", font)
+    setup(fs)
+    parts[key] = fs
+  end
+  text("slot", "GameFontNormalSmall", function(fs)
+    fs:SetPoint("TOPLEFT", 4, -2)
+    fs:SetWidth(80)
+    fs:SetJustifyH("LEFT")
+  end)
+  text("name", "GameFontHighlightSmall", function(fs)
+    fs:SetPoint("TOPLEFT", 88, -2)
+    fs:SetWidth(430)
+    fs:SetJustifyH("LEFT")
+  end)
+  text("status", "GameFontHighlightSmall", function(fs)
+    fs:SetPoint("TOPRIGHT", -4, -2)
+    fs:SetJustifyH("RIGHT")
+  end)
   -- TODO on its own line, above the source, so it is never cut off by a long source.
-  r.todo = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  r.todo:SetPoint("TOPLEFT", 88, -14)
-  r.todo:SetWidth(WIDTH - 112)
-  r.todo:SetJustifyH("LEFT")
-  r.todo:SetWordWrap(false)
-  r.source = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  r.source:SetPoint("TOPLEFT", 88, -26)
-  r.source:SetWidth(WIDTH - 112)
-  r.source:SetJustifyH("LEFT")
-  r.source:SetWordWrap(false)
+  text("todo", "GameFontHighlightSmall", function(fs)
+    fs:SetPoint("TOPLEFT", 88, -14)
+    fs:SetWidth(WIDTH - 112)
+    fs:SetJustifyH("LEFT")
+    fs:SetWordWrap(false)
+  end)
+  text("source", "GameFontDisableSmall", function(fs)
+    fs:SetPoint("TOPLEFT", 88, -26)
+    fs:SetWidth(WIDTH - 112)
+    fs:SetJustifyH("LEFT")
+    fs:SetWordWrap(false)
+  end)
+  r.slot, r.name, r.status, r.todo, r.source = parts.slot, parts.name, parts.status, parts.todo, parts.source
   return r
 end
 
@@ -147,104 +261,139 @@ local function fillStatic(r, row)
   r.source:SetText(e.source or "Source unknown")
 end
 
+-- Load events come in a burst (two per item) when the window opens: one refresh shortly after covers them all.
+local refreshPending = false
+local function scheduleRefresh()
+  if refreshPending then return end
+  refreshPending = true
+  Api.After(REFRESH_DELAY, function()
+    refreshPending = false
+    Api.GuardOnce("filling in the window", function()
+      if frame and frame:IsShown() then ns.Refresh() end
+    end)
+  end)
+end
+
 local function onEvent(self, event, itemID, success)
   if event == "PLAYER_REGEN_DISABLED" or Api.InCombat() then
     self:Hide()
     return
   end
-  if event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
-    if not (type(itemID) == "number" and itemIndex[itemID]) then return end
-    if event == "ITEM_DATA_LOAD_RESULT" and success == false then notInGame[itemID] = true end
+  if event == "ITEM_DATA_LOAD_RESULT" then
+    if recordLoad(itemID, success) then scheduleRefresh() end
+    return
+  end
+  if event == "GET_ITEM_INFO_RECEIVED" then
+    if type(itemID) == "number" and itemIndex[itemID] then scheduleRefresh() end
+    return
   end
   ns.Refresh()
 end
 
 local function buildFrame()
+  local p = partial
   local rowCount = #Data.list
-  local f = newWindow(70 + rowCount * ROW_HEIGHT)
-  -- Hidden while it is built, so a failure part way leaves nothing on screen.
-  f:Hide()
-  f:SetPoint("CENTER")
-  f:SetMovable(true)
-  f:EnableMouse(true)
-  f:RegisterForDrag("LeftButton")
-  f:SetScript("OnDragStart", f.StartMoving)
-  f:SetScript("OnDragStop", f.StopMovingOrSizing)
-  f:SetFrameStrata("DIALOG")
-
-  local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  title:SetPoint("TOP", 0, -5)
-  title:SetText("Best in slot: " .. Data.name)
-
-  local h = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  h:SetPoint("TOPLEFT", 14, -32)
-
-  local built = {}
-  local plain = Core.Rows(Data.list, nil)
-  for i = 1, rowCount do
-    built[i] = buildRow(f, i)
-    fillStatic(built[i], plain[i])
+  if not p.frame then p.frame = newWindow() end
+  local f = p.frame
+  if not p.placed then
+    f:SetSize(WIDTH, 70 + rowCount * ROW_HEIGHT)
+    f:SetPoint("CENTER")
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    f:SetFrameStrata("DIALOG")
+    p.placed = true
+  end
+  if not p.title then
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    title:SetPoint("TOP", 0, -5)
+    title:SetText("Best in slot: " .. Data.name)
+    p.title = title
+  end
+  if not p.header then
+    local h = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    h:SetPoint("TOPLEFT", 14, -32)
+    p.header = h
   end
 
-  -- Combat starting closes the window at once. The other events refresh it while it is open.
-  f:SetScript("OnEvent", function(self, ...)
-    Api.Guard("updating the window", onEvent, self, ...)
-  end)
-  f:SetScript("OnShow", function(self)
-    self:RegisterEvent("PLAYER_REGEN_DISABLED")
-    self:RegisterEvent("BAG_UPDATE_DELAYED")
-    self:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
-    self:RegisterEvent("ITEM_DATA_LOAD_RESULT")
-    self:RegisterEvent("GET_ITEM_INFO_RECEIVED")
-    Api.Guard("loading item data", requestItems)
-    Api.Guard("filling in the window", ns.Refresh)
-  end)
-  f:SetScript("OnHide", function(self)
-    self:UnregisterAllEvents()
-  end)
-  table.insert(UISpecialFrames, "BisChecklistFrame") -- Escape closes it
+  local plain = Core.Rows(Data.list, nil)
+  for i = 1, rowCount do
+    if not p.rows[i] then
+      p.parts[i] = p.parts[i] or {}
+      p.rows[i] = buildRow(f, i, p.parts[i])
+    end
+    fillStatic(p.rows[i], plain[i])
+  end
 
-  frame, header, rows = f, h, built
+  if not p.scripted then
+    -- Combat starting closes the window at once. The other events refresh it while it is open.
+    f:SetScript("OnEvent", function(self, ...)
+      Api.GuardOnce("updating the window", onEvent, self, ...)
+    end)
+    f:SetScript("OnShow", function(self)
+      guard("opening the window", function()
+        for _, event in ipairs(WINDOW_EVENTS) do self:RegisterEvent(event) end
+      end)
+      guard("loading item data", requestItems)
+      guard("filling in the window", ns.Refresh)
+    end)
+    f:SetScript("OnHide", function(self)
+      guard("closing the window", function()
+        self:UnregisterAllEvents()
+        -- A window closed mid-drag (Escape, or combat) must not stay stuck to the cursor.
+        self:StopMovingOrSizing()
+      end)
+    end)
+    p.scripted = true
+  end
+  if not p.special then
+    table.insert(UISpecialFrames, NAME) -- Escape closes it
+    p.special = true
+  end
+  frame, header, rows = f, p.header, p.rows
 end
 
 function ns.Refresh()
   if not frame or Api.InCombat() then return end
-  local allRows = Core.Rows(Data.list, nil)
+  -- Cleared first, so a refresh that fails part way does not leave the last one's numbers.
+  header:SetText("")
   -- The parts that need no game data first, so they show even if a game call below fails.
-  for i, row in ipairs(allRows) do fillStatic(rows[i], row) end
-  local snap = Api.Snapshot(Core.ItemIDs(Data.list))
-  local sum = Core.Summary(Data.list, snap)
-  local bad = 0
-  for i, row in ipairs(Core.Rows(Data.list, snap)) do
-    local r, status = rows[i], statusOf(row)
-    if status == NOT_IN_GAME then bad = bad + 1 end
-    r.name:SetText(displayName(row.entry))
-    r.status:SetText(colored(status))
+  for i, row in ipairs(Core.Rows(Data.list, nil)) do fillStatic(rows[i], row) end
+  local shown = currentRows(readSnapshot())
+  for i, row in ipairs(shown) do
+    rows[i].name:SetText(displayName(row.entry))
+    rows[i].status:SetText(colored(row.status))
   end
-  local text = ("Owned %d of %d   Missing %d   Unknown item %d"):format(
-    sum.owned, sum.total, sum.missing - bad, sum.unknown)
-  if bad > 0 then text = text .. ("   Not in game %d"):format(bad) end
-  header:SetText(text)
+  header:SetText(summaryText(shown))
 end
 
+-- --- Slash commands ---------------------------------------------------------------------------------------
+
 local function printMissing()
-  local missing = Core.Missing(Data.list, Api.Snapshot(Core.ItemIDs(Data.list)))
-  if #missing == 0 then
-    Api.Print("you have every item on the list.")
-    return
+  local any = false
+  for _, row in ipairs(currentRows(readSnapshot())) do
+    if not Core.IsOwned(row.status) then
+      any = true
+      local e = row.entry
+      local note = ""
+      if row.status == NOT_IN_GAME then
+        note = " [item ID " .. e.itemID .. " is not in the game]"
+      elseif row.status == UNCHECKED then
+        note = " [can't check whether you have it]"
+      end
+      Api.Print(("%s: %s (%s)%s"):format(row.slotLabel, e.name, e.source or "source unknown", note))
+      if e.todo then Api.Print("  |c" .. TODO_COLOR .. "TODO: " .. e.todo .. "|r") end
+    end
   end
-  for _, row in ipairs(missing) do
-    local e = row.entry
-    Api.Print(("%s: %s (%s)"):format(row.slotLabel, e.name, e.source or "source unknown"))
-    if e.todo then Api.Print("  |c" .. TODO_COLOR .. "TODO: " .. e.todo .. "|r") end
-  end
+  if not any then Api.Print("you have every item on the list.") end
 end
 
 -- /bis check: one line per entry with what the game says about its item ID, for checking the list in game.
 local function printCheck()
   requestItems()
-  local snap = Api.Snapshot(Core.ItemIDs(Data.list))
-  for _, row in ipairs(Core.Rows(Data.list, snap)) do
+  for _, row in ipairs(currentRows(readSnapshot())) do
     local e = row.entry
     local id = e.itemID
     local said
@@ -257,9 +406,9 @@ local function printCheck()
       if not name then
         said = "item " .. id .. ": not loaded yet, try again in a moment"
       elseif name == e.name then
-        said = "item " .. id .. ": OK, " .. Core.StatusText(row.status)
+        said = "item " .. id .. ": OK, " .. statusText(row.status)
       else
-        said = "item " .. id .. ": the game calls it \"" .. name .. "\", " .. Core.StatusText(row.status)
+        said = "item " .. id .. ": the game calls it \"" .. Api.Escape(name) .. "\", " .. statusText(row.status)
       end
     end
     Api.Print(("%s: %s: %s"):format(row.slotLabel, e.name, said))
@@ -279,6 +428,7 @@ SlashCmdList.BISCHECKLIST = function(msg)
     return
   end
   msg = (msg or ""):lower():match("^%s*(.-)%s*$")
+  typing = true
   if msg == "missing" then
     Api.Guard("listing missing items", printMissing)
   elseif msg == "check" then
@@ -286,9 +436,12 @@ SlashCmdList.BISCHECKLIST = function(msg)
   else
     Api.Guard("opening the window", toggleWindow)
   end
+  typing = false
 end
 
 Api.HookItemTooltips(function(tooltip, itemID)
   local line = Core.TooltipLine(itemIndex[itemID])
   if line then tooltip:AddLine(line, 0.58, 0.51, 0.79) end
 end)
+
+if ns.loaded then ns.loaded["UI.lua"] = true end -- last: see Boot.lua

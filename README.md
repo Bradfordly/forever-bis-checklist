@@ -84,7 +84,8 @@ load on Classic Era clients.
 ## Use
 
 - `/bis` opens or closes the window (`/bischecklist` also works).
-- `/bis missing` prints what you don't have yet, with sources, to chat.
+- `/bis missing` prints what you don't have yet, with sources, to chat. An item whose ID the game turned down is
+  marked "not in the game"; one whose count the game could not give is marked "can't check".
 - `/bis check` prints, for each entry, what the game says about its item ID: the game's name for it, "not loaded
   yet" (run it again a moment later), or that the game does not know the ID.
 
@@ -97,15 +98,21 @@ Entries with an unknown or unconfirmed detail show an orange TODO line in the wi
 over a row to read the full source, the TODO and the item ID.
 
 Item names in the window come from the game once it has loaded the item, in the item's quality colour; until then
-the row shows the list's own name. The window asks the game to load every listed item when it opens. An item ID the
-game turns down shows as **Not in game**.
+the row shows the list's own name. If the game's name differs from the list's, the list's follows in grey. The
+window (and `/bis check`) asks the game to load every listed item. An item ID the game turns down shows as **Not in
+game**; an item whose count the game could not give shows as **Can't check**, not Missing.
 
-The game hides Lua errors unless the `scriptErrors` setting is on, so the add-on prints its own errors to chat
-("BiS Checklist: error while ..."). If you see one, please report it with the text.
+The game hides Lua errors unless the `scriptErrors` setting is on. So errors in the add-on's own work (opening,
+filling and updating the window, the row and item tooltips, and the slash commands) are also printed in chat as
+"BiS Checklist: error while ...": every time for a command you typed, once a session for automatic updates. If a
+file of the add-on fails while the game loads it, the add-on says which one once loading is done, but cannot show
+the error itself: type `/console scriptErrors 1` and `/reload` to see it. Please report any of these with the text.
 
 ## Unverified in game
 
-Nothing here has run in game yet. These assumptions in particular need checking:
+The first version (6a11c33) was installed in game once: the window opened with no items in it, and no error showed.
+The cause was not found; the window now fills its rows before any game call and prints errors in chat (above).
+Beyond that, nothing here has been checked in game. These assumptions in particular need checking:
 
 - `C_Item.GetItemCount` with `includeBank` counts the bank. ForeverAPI confirms only that the function exists, returns
   a number, and (per Blizzard's docs) takes that argument.
@@ -114,10 +121,10 @@ Nothing here has run in game yet. These assumptions in particular need checking:
 - Equipped slots are numbered 1 to 19. The add-on scans all of them for worn copies, so the wand counts as worn
   whichever slot it sits in.
 - `debugstack` exists in game (ForeverAPI lists it, undocumented), but its output is unverified. It is used only to
-  add a stack to tooltip error reports.
+  add a stack to the errors handed to the game's error handler.
 - `TooltipDataProcessor` exists on Forever; if not, the add-on runs without tooltip lines.
-- The window layout (`BasicFrameTemplateWithInset`, with a plain frame instead if the client lacks the template),
-  and the TOC loading on interface 16001.
+- The window layout (`BasicFrameTemplateWithInset`, with a plain frame instead if creating it fails or the frame
+  comes back without the template's `CloseButton`), and the TOC loading on interface 16001.
 - `ITEM_DATA_LOAD_RESULT` reports `false` for an item ID the server does not know. Blizzard's docs say so; it has not
   been seen in game.
 
@@ -131,6 +138,7 @@ closes. Nothing refreshes, and no tooltip lines are added, in combat.
 
 `BisChecklist/Core.lua` (slots, ownership status, what is missing) and `BisChecklist/Data.lua` are plain Lua with
 no WoW globals. `WowApi.lua` wraps the few game functions used, and `UI.lua` is the window and slash command.
+`Boot.lua` loads first and, once the game has loaded the add-on, says in chat if any other file did not finish.
 
 Tests use [busted](https://lunarmodules.github.io/busted/) and lint uses [luacheck](https://github.com/lunarmodules/luacheck), on Lua 5.1; both run in GitHub Actions on every pull
 request. To run them locally:
@@ -152,3 +160,7 @@ powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\test-install.p
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+CI also scans the whole git history for secrets with [gitleaks](https://github.com/gitleaks/gitleaks) and lints the
+workflow files with [actionlint](https://github.com/rhysd/actionlint). Both, and every Lua rock CI installs, are
+pinned to exact versions (the two binaries by checksum too).

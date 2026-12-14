@@ -226,5 +226,8 @@ function Core.Validate(list)
   return problems
 end
 
-if type(ns) == "table" then ns.Core = Core end
+if type(ns) == "table" then
+  ns.Core = Core
+  if ns.loaded then ns.loaded["Core.lua"] = true end -- last: see Boot.lua
+end
 return Core

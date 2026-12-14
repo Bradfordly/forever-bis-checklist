@@ -2,10 +2,10 @@
 -- The real Data.lua is loaded, then its list is swapped for a fixture (unless a case asks for the real list),
 -- so filling in the live data never breaks these specs.
 
-local FILES = { "Core.lua", "Data.lua", "WowApi.lua", "UI.lua" }
+local FILES = { "Boot.lua", "Core.lua", "Data.lua", "WowApi.lua", "UI.lua" }
 local GLOBALS = {
   "CreateFrame", "UIParent", "UISpecialFrames", "SlashCmdList", "GameTooltip", "SLASH_BISCHECKLIST1",
-  "SLASH_BISCHECKLIST2", "GetInventoryItemID", "C_Item", "C_XMLUtil", "InCombatLockdown", "TooltipDataProcessor",
+  "SLASH_BISCHECKLIST2", "GetInventoryItemID", "C_Item", "C_Timer", "InCombatLockdown", "TooltipDataProcessor",
   "Enum", "geterrorhandler",
 }
 
@@ -14,12 +14,19 @@ local FIXTURE = {
   { slot = "neck", name = "Fixture Chain", todo = "Fixture todo text" },
 }
 
+local TEMPLATE = "BasicFrameTemplateWithInset"
+
 local function noop() end
 
-local function newWidget(name)
+-- A stub widget. Unknown methods are no-ops; game, when given, can make some of them fail.
+local function newWidget(name, game)
   local w = { name = name, scripts = {}, events = {}, shown = true, lines = {}, fontStrings = {} }
   function w:SetScript(kind, fn) self.scripts[kind] = fn end
-  function w:RegisterEvent(event) self.events[event] = true end
+  function w:RegisterEvent(event)
+    if game and game.failEvent == event then error("cannot register " .. event) end
+    self.events[event] = true
+  end
+  function w:UnregisterEvent(event) self.events[event] = nil end
   function w:UnregisterAllEvents() self.events = {} end
   function w:IsShown() return self.shown end
   function w:Show()
@@ -35,34 +42,40 @@ local function newWidget(name)
   function w:SetShown(show) if show then self:Show() else self:Hide() end end
   function w:SetText(text) self.text = text end
   function w:AddLine(text) self.lines[#self.lines + 1] = text end
+  function w:StopMovingOrSizing() self.stopped = true end
   w.CreateFontString = function(_, _, _, font)
-    if w.failFont and font == w.failFont then error("no font " .. font) end
-    local fs = newWidget()
+    if game and game.failFont == font then error("no font " .. font) end
+    local fs = newWidget(nil, game)
     fs.font = font
     w.fontStrings[#w.fontStrings + 1] = fs
     return fs
   end
-  w.CreateTexture = function() return newWidget() end
+  w.CreateTexture = function() return newWidget(nil, game) end
   return setmetatable(w, { __index = function() return noop end })
 end
 
--- Returns a table with the game state the test can change, the add-on table (ns), printed lines, every frame
--- made, the item tooltip post-call, and mainFrame(), row(name) and send(event, ...) helpers.
--- t.game: combat, inventoryCalls; names[id] and quality[id] for items the client has loaded; requested[id] for
--- items the add-on asked to load; templates[name] = false for a template the client lacks; countError to make
--- GetItemCount fail; failFont to make that font fail to load.
--- opts.realData keeps the real Data.lua list.
+-- Returns a table with the game state the test can change, the add-on table (ns), printed lines, errors handed
+-- to the error handler, every frame made, the item tooltip post-call, and helpers.
+-- t.game: combat, inventoryCalls; names[id] and quality[id] for items the client has loaded; counts[id] for copies
+-- in bags; requested[id] for items the add-on asked to load; template = "missing" (CreateFrame raises) or
+-- "ignored" (CreateFrame makes the frame without it); countError[id] to make GetItemCount fail for an item;
+-- failFont and failEvent to make that font or event fail.
+-- opts.realData keeps the real Data.lua list; opts.skip names files to leave out, as if they failed to load.
 local function loadAddon(opts)
   opts = opts or {}
   local t = {
-    game = { combat = false, inventoryCalls = 0, names = {}, quality = {}, requested = {}, templates = {} },
+    game = { combat = false, inventoryCalls = 0, names = {}, quality = {}, counts = {}, requested = {},
+      countError = {} },
     printed = {}, frames = {}, ns = {}, errors = {},
   }
   local game = t.game
   _G.CreateFrame = function(kind, name, parent, template)
-    local w = newWidget(name)
-    w.kind, w.parent, w.template = kind, parent, template
-    w.failFont = game.failFont
+    if template == TEMPLATE and game.template == "missing" then error("Couldn't find inherited node") end
+    local w = newWidget(name, game)
+    w.kind, w.parent = kind, parent
+    if template == TEMPLATE and game.template == "ignored" then template = nil end
+    w.template = template
+    if template == TEMPLATE then w.CloseButton = newWidget(nil, game) end
     t.frames[#t.frames + 1] = w
     return w
   end
@@ -76,31 +89,29 @@ local function loadAddon(opts)
     return nil
   end
   _G.C_Item = {
-    GetItemCount = function()
-      if game.countError then error(game.countError) end
-      return 0
+    GetItemCount = function(id)
+      if game.countError[id] then error(game.countError[id]) end
+      return game.counts[id] or 0
     end,
     GetItemNameByID = function(id) return game.names[id] end,
     GetItemQualityByID = function(id) return game.quality[id] end,
     IsItemDataCachedByID = function(id) return game.names[id] ~= nil end,
     RequestLoadItemDataByID = function(id) game.requested[id] = true end,
   }
-  _G.C_XMLUtil = {
-    GetTemplateInfo = function(name)
-      if game.templates[name] == false then return nil end
-      return { type = "Frame" }
-    end,
-  }
   _G.InCombatLockdown = function() return game.combat end
   _G.Enum = { TooltipDataType = { Item = 0 } }
   _G.TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) t.postCall = fn end }
   _G.geterrorhandler = function() return function(err) t.errors[#t.errors + 1] = err end end
 
+  local skip = {}
+  for _, file in ipairs(opts.skip or {}) do skip[file] = true end
   for _, file in ipairs(FILES) do
-    assert(loadfile("BisChecklist/" .. file))("BisChecklist", t.ns)
-    if file == "Data.lua" and not opts.realData then t.ns.Data.list = FIXTURE end
-    if file == "WowApi.lua" then
-      t.ns.Api.Print = function(msg) t.printed[#t.printed + 1] = msg end
+    if not skip[file] then
+      assert(loadfile("BisChecklist/" .. file))("BisChecklist", t.ns)
+      if file == "Data.lua" and not opts.realData then t.ns.Data.list = FIXTURE end
+      if file == "WowApi.lua" then
+        t.ns.Api.Print = function(msg) t.printed[#t.printed + 1] = msg end
+      end
     end
   end
 
@@ -110,6 +121,13 @@ local function loadAddon(opts)
       if rawget(f, "name") == "BisChecklistFrame" then found = f end
     end
     return found
+  end
+  function t.count(test)
+    local n = 0
+    for _, f in ipairs(t.frames) do
+      if test(f) then n = n + 1 end
+    end
+    return n
   end
   function t.row(itemName)
     for _, f in ipairs(t.frames) do
@@ -121,11 +139,22 @@ local function loadAddon(opts)
     for _, fs in ipairs(t.mainFrame().fontStrings) do
       if type(rawget(fs, "text")) == "string" and fs.text:find("^Owned") then return fs.text end
     end
+    return nil
+  end
+  function t.headerString()
+    return t.mainFrame().fontStrings[2]
   end
   function t.send(event, ...)
     local frame = t.mainFrame()
     frame.scripts.OnEvent(frame, event, ...)
   end
+  -- The frame that records item loads for the session, apart from the window.
+  function t.loadWatcher()
+    for _, f in ipairs(t.frames) do
+      if rawget(f, "name") == nil and f.events.ITEM_DATA_LOAD_RESULT then return f end
+    end
+  end
+  function t.all() return table.concat(t.printed, "\n") end
   return t
 end
 
@@ -273,6 +302,7 @@ describe("UI", function()
     end)
   end)
 
+
   -- The owner's report on 6a11c33: the window opened in game with no items in it. These cases make sure the
   -- rows never depend on a game call succeeding, and that a failure is shown instead of hidden.
   describe("rows always show", function()
@@ -288,18 +318,51 @@ describe("UI", function()
       end
     end)
 
-    it("keeps the names, and prints the error, when reading the bags fails", function()
+    it("fills the rows when the window is built, before any refresh", function()
       local t = loadAddon()
-      t.game.countError = "GetItemCount broke"
+      t.ns.Refresh = function() end
       bis("")
-      assert.is_true(t.mainFrame():IsShown())
       assert.are.equal("Fixture Hood", t.row("Fixture Hood").name.text)
       assert.are.equal("Head", t.row("Fixture Hood").slot.text)
-      assert.matches("error while filling in the window: .*GetItemCount broke", table.concat(t.printed, "\n"))
+      assert.are.equal("Fixture Boss", t.row("Fixture Hood").source.text)
+      assert.matches("TODO: Fixture todo text", t.row("Fixture Chain").todo.text)
+    end)
+
+    -- 6a11c33 passed every ID to GetItemCount before any row had text, so an ID that made it fail blanked the
+    -- whole window.
+    it("keeps the names, says Can't check, and prints the error when counting one item fails", function()
+      local t = loadAddon()
+      t.game.countError[101] = "GetItemCount broke"
+      bis("")
+      assert.is_true(t.mainFrame():IsShown())
+      local hood = t.row("Fixture Hood")
+      assert.are.equal("Fixture Hood", hood.name.text)
+      assert.are.equal("Head", hood.slot.text)
+      assert.matches("Can't check", hood.status.text)
+      assert.matches("Can't check 1", t.header())
+      assert.matches("Missing 0", t.header())
+      assert.matches("error while counting item 101: .*GetItemCount broke", t.all())
       assert.are.equal(1, #t.errors)
     end)
 
-    it("leaves no empty window when building fails, prints why, and tries again next time", function()
+    it("shows Not in game rather than Can't check for a turned-down ID whose count also fails", function()
+      local t = loadAddon()
+      t.game.countError[101] = "GetItemCount broke"
+      bis("")
+      t.send("ITEM_DATA_LOAD_RESULT", 101, false)
+      assert.matches("Not in game", t.row("Fixture Hood").status.text)
+    end)
+
+    it("says Can't check for every item when the gear can't be read", function()
+      local t = loadAddon()
+      _G.GetInventoryItemID = function() error("no gear") end
+      bis("")
+      assert.matches("Can't check", t.row("Fixture Hood").status.text)
+      assert.are.equal("Fixture Hood", t.row("Fixture Hood").name.text)
+      assert.matches("error while reading your gear and bags: .*no gear", t.all())
+    end)
+
+    it("leaves no empty window when building fails, prints why, and carries on with the same frames", function()
       local t = loadAddon()
       t.game.failFont = "GameFontDisableSmall"
       bis("")
@@ -307,29 +370,133 @@ describe("UI", function()
       assert.matches("error while opening the window: .*no font GameFontDisableSmall", t.printed[1])
       t.game.failFont = nil
       bis("")
-      assert.is_true(t.mainFrame():IsShown())
+      local frame = t.mainFrame()
+      assert.is_true(frame:IsShown())
       assert.are.equal("Fixture Hood", t.row("Fixture Hood").name.text)
+      assert.are.equal(1, t.count(function(f) return rawget(f, "name") == "BisChecklistFrame" end))
+      assert.are.equal(2, t.count(function(f) return rawget(f, "parent") == frame and f.kind == "Frame" end))
+      assert.are.same({ "BisChecklistFrame" }, _G.UISpecialFrames)
+    end)
+
+    it("lets Escape close it", function()
+      loadAddon()
+      bis("")
+      bis("")
+      bis("")
+      assert.are.same({ "BisChecklistFrame" }, _G.UISpecialFrames)
     end)
 
     it("uses the template when the client has it", function()
       local t = loadAddon()
       bis("")
-      assert.are.equal("BasicFrameTemplateWithInset", t.mainFrame().template)
+      assert.are.equal(TEMPLATE, t.mainFrame().template)
+      assert.are.equal(0, t.count(function(f) return rawget(f, "template") == "UIPanelCloseButton" end))
     end)
 
-    it("falls back to a plain frame with a close button when the client lacks the template", function()
+    for _, mode in ipairs({ "missing", "ignored" }) do
+      it("falls back to a plain frame with a close button when the client's template is " .. mode, function()
+        local t = loadAddon()
+        t.game.template = mode
+        bis("")
+        local frame = t.mainFrame()
+        assert.is_nil(rawget(frame, "template"))
+        assert.is_true(frame:IsShown())
+        assert.are.equal(1, t.count(function(f)
+          return rawget(f, "parent") == frame and rawget(f, "template") == "UIPanelCloseButton"
+        end))
+        assert.are.equal(1, t.count(function(f) return rawget(f, "name") == "BisChecklistFrame" end))
+        assert.are.equal("Fixture Hood", t.row("Fixture Hood").name.text)
+      end)
+    end
+
+    it("clears the summary line before a refresh, so a failed one does not leave the old numbers", function()
       local t = loadAddon()
-      t.game.templates.BasicFrameTemplateWithInset = false
       bis("")
-      local frame = t.mainFrame()
-      assert.is_nil(rawget(frame, "template"))
-      assert.is_true(frame:IsShown())
-      local close
-      for _, w in ipairs(t.frames) do
-        if rawget(w, "parent") == frame and rawget(w, "template") == "UIPanelCloseButton" then close = w end
+      assert.matches("^Owned 0 of 2", t.header())
+      _G.C_Item.GetItemNameByID = function() error("names broke") end
+      t.send("BAG_UPDATE_DELAYED")
+      assert.are.equal("", t.headerString().text)
+      assert.matches("error while updating the window: .*names broke", t.all())
+    end)
+  end)
+
+  describe("errors", function()
+    it("prints each error of a typed command every time", function()
+      local t = loadAddon()
+      t.ns.Core.Rows = function() error("rows broke") end
+      bis("missing")
+      bis("missing")
+      bis("check")
+      bis("check")
+      bis("")
+      bis("")
+      local count = { missing = 0, check = 0, window = 0 }
+      for _, line in ipairs(t.printed) do
+        if line:find("error while listing missing items", 1, true) then count.missing = count.missing + 1 end
+        if line:find("error while checking item IDs", 1, true) then count.check = count.check + 1 end
+        if line:find("error while opening the window", 1, true) then count.window = count.window + 1 end
       end
-      assert.is_table(close)
+      assert.are.same({ missing = 2, check = 2, window = 2 }, count)
+    end)
+
+    it("prints an error from an event once, and never raises it", function()
+      local t = loadAddon()
+      bis("")
+      t.ns.Refresh = function() error("refresh broke") end
+      t.printed = {}
+      assert.has_no.errors(function()
+        t.send("BAG_UPDATE_DELAYED")
+        t.send("BAG_UPDATE_DELAYED")
+      end)
+      assert.are.equal(1, #t.printed)
+      assert.matches("error while updating the window: .*refresh broke", t.printed[1])
+    end)
+
+    it("still fills the window when registering an event fails", function()
+      local t = loadAddon()
+      t.game.failEvent = "GET_ITEM_INFO_RECEIVED"
+      bis("")
+      assert.matches("error while opening the window: .*cannot register GET_ITEM_INFO_RECEIVED", t.all())
+      assert.matches("^Owned", t.header())
+    end)
+
+    it("still fills the window when asking for item data fails", function()
+      local t = loadAddon()
+      _G.C_Item.RequestLoadItemDataByID = function() error("no loading") end
+      bis("")
+      assert.matches("error while loading item data: .*no loading", t.all())
+      assert.matches("^Owned", t.header())
+    end)
+
+    it("prints a failed refresh on opening, and keeps the rows", function()
+      local t = loadAddon()
+      t.ns.Refresh = function() error("refresh broke") end
+      bis("")
+      assert.matches("error while filling in the window: .*refresh broke", t.all())
       assert.are.equal("Fixture Hood", t.row("Fixture Hood").name.text)
+    end)
+
+    it("catches a failing row tooltip", function()
+      local t = loadAddon()
+      bis("")
+      _G.GameTooltip.SetOwner = function() error("tooltip broke") end
+      local hood = t.row("Fixture Hood")
+      assert.has_no.errors(function() hood.scripts.OnEnter(hood) end)
+      assert.matches("error while showing a row tooltip: .*tooltip broke", t.all())
+    end)
+
+    it("escapes | in an error printed to chat", function()
+      local t = loadAddon()
+      t.ns.Core.Rows = function() error("a|cffff0000b", 0) end
+      bis("missing")
+      assert.matches("a||cffff0000b", t.printed[1], 1, true)
+    end)
+
+    it("stops dragging when the window closes", function()
+      local t = loadAddon()
+      bis("")
+      bis("")
+      assert.is_true(t.mainFrame().stopped)
     end)
   end)
 
@@ -346,17 +513,38 @@ describe("UI", function()
       local t = loadAddon()
       bis("")
       assert.are.equal("Fixture Hood", t.row("Fixture Hood").name.text)
-      t.game.names[101], t.game.quality[101] = "Game Hood", 4
+      t.game.names[101], t.game.quality[101] = "Fixture Hood", 4
       t.send("ITEM_DATA_LOAD_RESULT", 101, true)
-      assert.are.equal("|cffa335eeGame Hood|r", t.row("Fixture Hood").name.text)
+      assert.are.equal("|cffa335eeFixture Hood|r", t.row("Fixture Hood").name.text)
     end)
 
-    it("marks an item ID the game does not know", function()
+    it("flags a row whose game name differs from the list's", function()
+      local t = loadAddon()
+      bis("")
+      t.game.names[101], t.game.quality[101] = "Other|Hood", 4
+      t.send("GET_ITEM_INFO_RECEIVED", 101, true)
+      assert.are.equal("|cffa335eeOther||Hood|r |cff9d9d9d(list: Fixture Hood)|r", t.row("Fixture Hood").name.text)
+    end)
+
+    it("marks an item ID the game does not know, and clears the mark when it loads after all", function()
       local t = loadAddon()
       bis("")
       t.send("ITEM_DATA_LOAD_RESULT", 101, false)
       assert.matches("Not in game", t.row("Fixture Hood").status.text)
       assert.matches("Missing 0 .*Not in game 1", t.header())
+      t.send("ITEM_DATA_LOAD_RESULT", 101, true)
+      assert.matches("Missing", t.row("Fixture Hood").status.text)
+      assert.is_nil(t.row("Fixture Hood").status.text:find("Not in game", 1, true))
+      assert.matches("Missing 1", t.header())
+      assert.is_nil(t.header():find("Not in game", 1, true))
+    end)
+
+    it("keeps an owned item's status even if its ID was turned down", function()
+      local t = loadAddon()
+      t.game.counts[101] = 1
+      bis("")
+      t.send("ITEM_DATA_LOAD_RESULT", 101, false)
+      assert.matches("In bags", t.row("Fixture Hood").status.text)
     end)
 
     it("ignores load events for items not on the list", function()
@@ -366,6 +554,37 @@ describe("UI", function()
       t.send("ITEM_DATA_LOAD_RESULT", 999, true)
       t.send("GET_ITEM_INFO_RECEIVED", 999, true)
       assert.are.equal(0, t.game.inventoryCalls)
+    end)
+
+    it("redraws once for a burst of load events", function()
+      local t = loadAddon()
+      local queued = {}
+      _G.C_Timer = { After = function(_, fn) queued[#queued + 1] = fn end }
+      bis("")
+      local refreshes = 0
+      t.ns.Refresh = function() refreshes = refreshes + 1 end
+      t.send("ITEM_DATA_LOAD_RESULT", 101, true)
+      t.send("GET_ITEM_INFO_RECEIVED", 101, true)
+      t.send("ITEM_DATA_LOAD_RESULT", 101, true)
+      assert.are.equal(1, #queued)
+      assert.are.equal(0, refreshes)
+      queued[1]()
+      assert.are.equal(1, refreshes)
+      t.send("ITEM_DATA_LOAD_RESULT", 101, true)
+      assert.are.equal(2, #queued)
+    end)
+
+    it("does not redraw a closed window when a delayed refresh comes due", function()
+      local t = loadAddon()
+      local queued = {}
+      _G.C_Timer = { After = function(_, fn) queued[#queued + 1] = fn end }
+      bis("")
+      local refreshes = 0
+      t.ns.Refresh = function() refreshes = refreshes + 1 end
+      t.send("ITEM_DATA_LOAD_RESULT", 101, true)
+      bis("")
+      queued[1]()
+      assert.are.equal(0, refreshes)
     end)
 
     it("hides instead of refreshing when an item loads in combat", function()
@@ -393,18 +612,111 @@ describe("UI", function()
       assert.matches("item 101: OK, Missing", t.printed[1])
 
       t.printed = {}
-      t.game.names[101] = "Other Hood"
+      t.game.names[101] = "Other|Hood"
       bis("check")
-      assert.matches("the game calls it \"Other Hood\"", t.printed[1])
+      assert.matches("the game calls it \"Other||Hood\"", t.printed[1], 1, true)
     end)
 
-    it("reports an ID the game turned down", function()
+    it("reports an ID the game turned down, with the window never opened", function()
       local t = loadAddon()
-      bis("")
-      t.send("ITEM_DATA_LOAD_RESULT", 101, false)
+      bis("check")
+      assert.is_nil(t.mainFrame())
+      local watcher = t.loadWatcher()
+      assert.is_table(watcher)
+      watcher.scripts.OnEvent(watcher, "ITEM_DATA_LOAD_RESULT", 101, false)
       t.printed = {}
       bis("check")
       assert.matches("item 101: the game does not know this ID", t.printed[1])
+      assert.is_nil(t.mainFrame())
+    end)
+
+    it("starts one load watcher however often it asks", function()
+      local t = loadAddon()
+      bis("check")
+      bis("check")
+      bis("")
+      assert.are.equal(1, t.count(function(f)
+        return rawget(f, "name") == nil and f.events.ITEM_DATA_LOAD_RESULT == true
+      end))
+    end)
+
+    it("does not ask again for an ID the game turned down", function()
+      local t = loadAddon()
+      bis("check")
+      local watcher = t.loadWatcher()
+      watcher.scripts.OnEvent(watcher, "ITEM_DATA_LOAD_RESULT", 101, false)
+      t.game.requested = {}
+      bis("check")
+      assert.are.same({}, t.game.requested)
+    end)
+
+    it("still reports the item IDs when counting fails", function()
+      local t = loadAddon()
+      t.game.countError[101] = "GetItemCount broke"
+      t.game.names[101] = "Fixture Hood"
+      bis("check")
+      assert.matches("item 101: OK, Can't check", t.all())
+      assert.matches("Neck: Fixture Chain: no item ID in the list", t.all())
+    end)
+  end)
+
+  describe("/bis missing", function()
+    it("says when an ID is not in the game", function()
+      local t = loadAddon()
+      bis("check")
+      local watcher = t.loadWatcher()
+      watcher.scripts.OnEvent(watcher, "ITEM_DATA_LOAD_RESULT", 101, false)
+      t.printed = {}
+      bis("missing")
+      assert.matches("Head: Fixture Hood %(Fixture Boss%) %[item ID 101 is not in the game%]", t.printed[1])
+    end)
+
+    it("says when it can't check an item", function()
+      local t = loadAddon()
+      t.game.countError[101] = "GetItemCount broke"
+      bis("missing")
+      assert.matches("Head: Fixture Hood %(Fixture Boss%) %[can't check whether you have it%]", t.all())
+    end)
+
+    it("says when you have everything", function()
+      local t = loadAddon()
+      t.ns.Data.list = { FIXTURE[1] }
+      t.game.counts[101] = 1
+      bis("missing")
+      assert.are.same({ "you have every item on the list." }, t.printed)
+    end)
+  end)
+
+  describe("loading", function()
+    it("marks every file loaded, and says nothing", function()
+      local t = loadAddon()
+      local said = {}
+      local realPrint = print
+      _G.print = function(msg) said[#said + 1] = msg end
+      local missing = t.ns.CheckLoaded()
+      _G.print = realPrint
+      assert.are.same({}, missing)
+      assert.are.same({}, said)
+    end)
+
+    it("says in chat which file did not finish loading when the add-on has loaded", function()
+      local t = loadAddon({ skip = { "UI.lua" } })
+      local boot
+      for _, f in ipairs(t.frames) do
+        if f.events.ADDON_LOADED then boot = f end
+      end
+      assert.is_table(boot)
+      local said = {}
+      local realPrint = print
+      _G.print = function(msg) said[#said + 1] = msg end
+      boot.scripts.OnEvent(boot, "ADDON_LOADED", "SomeOtherAddon")
+      assert.are.same({}, said)
+      boot.scripts.OnEvent(boot, "ADDON_LOADED", "BisChecklist")
+      _G.print = realPrint
+      assert.are.equal(1, #said)
+      assert.matches("UI%.lua did not finish loading", said[1])
+      assert.matches("scriptErrors 1", said[1])
+      assert.is_nil(boot.events.ADDON_LOADED)
     end)
   end)
 end)
