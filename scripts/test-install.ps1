@@ -1199,6 +1199,9 @@ Test-Case 'refuses a checkout at the target reached through a subst drive' {
     Copy-Checkout $box.Target $box.Wow
     [void](New-Item -ItemType Directory -Path (Join-Path $box.Target '.git'))
     & subst.exe "${free}:" $addons | Out-Null
+    # Removed again in finally only if this call made it: the letter may already be someone's own subst mapping
+    # (to an unplugged disk, say, which Test-Path calls free), and that must not be deleted.
+    if ($LASTEXITCODE -ne 0) { throw "subst ${free}: failed (exit $LASTEXITCODE)" }
     try {
         Assert-True (Test-Path "${free}:\BisChecklist\scripts\install.ps1") 'subst drive was not created'
         $r = Invoke-Install $box @('-WowDir', $box.Wow) -ScriptPath "${free}:\BisChecklist\scripts\install.ps1"
@@ -1217,6 +1220,9 @@ Test-Case 'refuses a _forever_ reached through a subst drive' {
     if (-not $free) { return 'skip' }
     # Behind a subst drive, junctions in the real path cannot be seen; the real path must be passed.
     & subst.exe "${free}:" (Split-Path -Parent $box.Wow) | Out-Null
+    # Removed again in finally only if this call made it: the letter may already be someone's own subst mapping
+    # (to an unplugged disk, say, which Test-Path calls free), and that must not be deleted.
+    if ($LASTEXITCODE -ne 0) { throw "subst ${free}: failed (exit $LASTEXITCODE)" }
     try {
         Assert-True (Test-Path "${free}:\_forever_") 'subst drive was not created'
         $r = Invoke-Install $box @('-WowDir', "${free}:\_forever_")
@@ -1413,6 +1419,8 @@ function Assert-EnvIs($Expected, [string]$What) {
 # Runs this suite in a child process. The child is marked with BIS_TEST_CHILD, and the cases that start a child
 # skip themselves there, so a broken -Only filter cannot make the suite start itself over and over.
 function Invoke-ChildSuite([string[]]$Arguments) {
+    # A second guard behind the skips: a child-starting case that forgot its skip fails instead of recursing.
+    if ($env:BIS_TEST_CHILD) { throw 'a child run must not start another child' }
     $saved = [BisTestEnv]::Get('BIS_TEST_CHILD')
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -1614,6 +1622,17 @@ Test-Case 'in a child run, the cases that start a child skip themselves' {
     $r = Invoke-ChildSuite @('-Only', 'the run-wide clear removes*')
     Assert-True ($r.Code -eq 0) "the child run failed (exit $($r.Code)):`n$($r.Output)"
     Assert-True ($r.Output -match '(?m)^0 passed, 0 failed, 1 skipped') "the case did not skip itself in the child:`n$($r.Output)"
+    # And inside a child, starting another child is refused outright, whichever case tries it.
+    Set-TestEnv 'BIS_TEST_CHILD' '1'
+    $message = $null
+    try {
+        [void](Invoke-ChildSuite @('-Only', 'probe: *'))
+    } catch {
+        $message = $_.Exception.Message
+    } finally {
+        Set-TestEnv 'BIS_TEST_CHILD' $null
+    }
+    Assert-True ($message -match 'must not start another child') "a child run could start a child: $message"
 }
 
 Test-Case 'an -Only that matches nothing fails, and a misspelled or empty one is rejected' {
