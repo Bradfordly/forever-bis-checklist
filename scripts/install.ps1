@@ -13,7 +13,9 @@
     drive letter whose last folder is _forever_.
 
     Exit codes: 0 installed (or nothing to do), 1 refused (bad path, missing folder, bad source, elevated),
-    2 failed while preparing, reading or writing.
+    2 failed while preparing, reading or writing. A refusal is normally made before anything changes, but a link
+    that appears partway through a run is refused when it is found (exit 1), and the add-on may then be partly
+    updated; the message says so.
 
 .PARAMETER WowDir
     The _forever_ folder of the WoW: Forever client, as a full path such as D:\Games\World of Warcraft\_forever_.

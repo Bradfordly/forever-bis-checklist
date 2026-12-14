@@ -25,6 +25,35 @@ $principal = New-Object System.Security.Principal.WindowsPrincipal([System.Secur
 $isElevated = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
 $gitAvailable = [bool](Get-Command git -ErrorAction SilentlyContinue)
 
+# Environment variables that point git at another repository whatever -C says.
+$gitEnvVars = @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')
+
+# Runs git in $Dir for test setup, with the variables above cleared for the call, so it can only ever act on the
+# sandbox repository it names.
+function Invoke-TestGit([string]$Dir, [string[]]$GitArgs) {
+    $saved = @{}
+    foreach ($name in $gitEnvVars) {
+        $saved[$name] = [System.Environment]::GetEnvironmentVariable($name)
+        [System.Environment]::SetEnvironmentVariable($name, $null)
+    }
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        # Output is returned as strings; setup calls discard it with [void] or Out-Null.
+        & git -C $Dir @GitArgs 2>&1 | ForEach-Object { [string]$_ }
+    } finally {
+        $ErrorActionPreference = $old
+        foreach ($name in $gitEnvVars) { [System.Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    }
+}
+
+# A git checkout with one commit of everything in $Dir.
+function New-TestRepo([string]$Dir) {
+    [void](Invoke-TestGit $Dir @('init', '-q'))
+    [void](Invoke-TestGit $Dir @('add', '-A'))
+    [void](Invoke-TestGit $Dir @('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'test'))
+}
+
 # --- Sandbox --------------------------------------------------------------------------------------------
 
 # Copies the add-on and install.ps1 into $Repo, patching the script for the sandbox. $Elevated is 'false' (the
@@ -196,7 +225,9 @@ function Assert-Sandboxed($Box, [string]$ScriptPath, [string[]]$Arguments) {
     if ($env:WOW_FOREVER_DIR) { $values += $env:WOW_FOREVER_DIR }
     foreach ($v in $values) {
         # Values that are not a full local path ending in _forever_ are refused as text, before the disk.
-        $refusedAsText = ($v -notmatch '^[A-Za-z]:[\\/]') -or ($v -notmatch '_forever_[\\/]*$')
+        # So are paths with a '.' or '..' segment, or a segment ending in a dot or space.
+        $badSegments = @(($v -split '[\\/]') | Where-Object { $_ -eq '.' -or $_ -eq '..' -or $_ -match '[. ]$' })
+        $refusedAsText = ($v -notmatch '^[A-Za-z]:[\\/]') -or ($v -notmatch '_forever_[\\/]*$') -or ($badSegments.Count -gt 0)
         if (-not $refusedAsText -and -not (Test-UnderSandbox $Box $v)) {
             throw "refusing to run with game folder $v outside the sandbox"
         }
@@ -206,6 +237,8 @@ function Assert-Sandboxed($Box, [string]$ScriptPath, [string[]]$Arguments) {
 # Under the sandbox folder, or on a drive letter Find-FreeDrive handed out in this run (a missing drive, or a
 # subst drive mapped into the sandbox).
 function Test-UnderSandbox($Box, [string]$Path) {
+    # A prefix test alone would let <sandbox>\..\elsewhere through.
+    if (($Path -split '[\\/]') -contains '..') { return $false }
     if ($Path.StartsWith($Box.Root + '\', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
     foreach ($d in $script:freeDrives) {
         if ($Path.StartsWith("${d}:\", [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
@@ -327,9 +360,15 @@ function Test-Case([string]$Name, [scriptblock]$Body) {
     }
 }
 
-# Keep the caller's own setting out of the child processes.
-$savedEnv = $env:WOW_FOREVER_DIR
-$env:WOW_FOREVER_DIR = $null
+# Keep the caller's own settings out of the tests and their child processes. GIT_DIR and friends override
+# git -C, so from a git hook (or a shell that sets them) the tests' own git commands would land in that real
+# repository.
+$sandboxedVars = @('WOW_FOREVER_DIR') + $gitEnvVars
+$savedEnv = @{}
+foreach ($name in $sandboxedVars) {
+    $savedEnv[$name] = [System.Environment]::GetEnvironmentVariable($name)
+    [System.Environment]::SetEnvironmentVariable($name, $null)
+}
 
 try {
 
@@ -609,6 +648,54 @@ Test-Case 'links are checked again right before each write' {
     Assert-Output $r 'partly updated'
     Assert-True ((Get-Snapshot $elsewhere) -match '^icon\.txt [0-9A-F-]+$') 'something was written behind the junction'
     Assert-True ((Get-Content -LiteralPath (Join-Path $elsewhere 'icon.txt')) -eq 'keep me') 'file behind the junction changed'
+}
+
+Test-Case 'a source folder swapped for a junction during a prompt is not copied from' {
+    param($box)
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Source 'Media'))
+    Set-Content -LiteralPath (Join-Path $box.Source 'Media\icon.txt') -Value 'icon'
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    Set-Content -LiteralPath (Join-Path $box.Target 'Stale1.lua') -Value '-- 1'
+    Set-Content -LiteralPath (Join-Path $box.Source 'Media\icon.txt') -Value 'icon v2'
+    $elsewhere = Join-Path $box.Root 'elsewhere'
+    [void](New-Item -ItemType Directory -Path $elsewhere)
+    Set-Content -LiteralPath (Join-Path $elsewhere 'icon.txt') -Value 'secret'
+    # Prompts: remove Stale1.lua, then copy Media\icon.txt. While the script waits at the copy prompt, the
+    # source's Media folder becomes a junction to a folder outside the checkout.
+    $run = Start-Install $box @('-WowDir', $box.Wow)
+    $run.Process.StandardInput.WriteLine('Y')
+    Wait-Until { -not (Test-Path -LiteralPath (Join-Path $box.Target 'Stale1.lua')) } 'the first removal'
+    Start-Sleep -Milliseconds 500
+    Move-Item -LiteralPath (Join-Path $box.Source 'Media') -Destination (Join-Path $box.Root 'MediaSourceMoved')
+    New-Junction (Join-Path $box.Source 'Media') $elsewhere
+    $run.Process.StandardInput.WriteLine('Y')
+    $run.Process.StandardInput.WriteLine('Y')
+    $r = Complete-Install $run
+    Assert-Code $r 1
+    Assert-Output $r 'The source path goes through a junction'
+    Assert-Output $r 'partly updated'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $box.Target 'Media\icon.txt')) -eq 'icon') 'copied from behind the junction'
+}
+
+Test-Case 'a refusal before any change does not say partly updated' {
+    param($box)
+    $elsewhere = Join-Path $box.Root 'elsewhere'
+    [void](New-Item -ItemType Directory -Path $elsewhere)
+    # A link on the target path, found while checking the paths.
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Wow 'Interface'))
+    New-Junction (Join-Path $box.Wow 'Interface\AddOns') $elsewhere
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r 'junction or symbolic link'
+    Assert-NoOutput $r 'partly updated'
+    [System.IO.Directory]::Delete((Join-Path $box.Wow 'Interface\AddOns'), $false)
+    # A link inside the installed add-on, found while planning.
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    New-Junction (Join-Path $box.Target 'Nested') $elsewhere
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r 'junction or symbolic link'
+    Assert-NoOutput $r 'partly updated'
 }
 
 Test-Case 'a folder swapped for a junction during its own prompt is not deleted through' {
@@ -1118,25 +1205,12 @@ Test-Case 'interface mismatch warns but installs' {
 Test-Case 'commit line marks local changes' {
     param($box)
     if (-not $gitAvailable) { return 'skip' }
-    $old = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        & git -C $box.Repo init -q 2>&1 | Out-Null
-        & git -C $box.Repo add -A 2>&1 | Out-Null
-        & git -C $box.Repo -c user.name=test -c user.email=test@example.invalid commit -q -m test 2>&1 | Out-Null
-    } finally {
-        $ErrorActionPreference = $old
-    }
+    New-TestRepo $box.Repo
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
     Assert-Output $r 'Commit: [0-9a-f]{7,}\r?(\n|$)'
     # An edit hidden from git status by skip-worktree is still reported.
-    $ErrorActionPreference = 'Continue'
-    try {
-        & git -C $box.Repo update-index --skip-worktree BisChecklist/Data.lua 2>&1 | Out-Null
-    } finally {
-        $ErrorActionPreference = $old
-    }
+    [void](Invoke-TestGit $box.Repo @('update-index', '--skip-worktree', 'BisChecklist/Data.lua'))
     Add-Content -LiteralPath (Join-Path $box.Source 'Data.lua') -Value '-- hidden edit'
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
@@ -1153,15 +1227,7 @@ Test-Case 'commit line works from a checkout path with non-ASCII characters' {
     # "Jos<e-acute>\repo", built from a code point so this file stays ASCII for PowerShell 5.1.
     $repo = Join-Path $box.Root ('Jos' + [char]0x00E9 + '\repo')
     Copy-Checkout $repo $box.Wow
-    $old = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        & git -C $repo init -q 2>&1 | Out-Null
-        & git -C $repo add -A 2>&1 | Out-Null
-        & git -C $repo -c user.name=test -c user.email=test@example.invalid commit -q -m test 2>&1 | Out-Null
-    } finally {
-        $ErrorActionPreference = $old
-    }
+    New-TestRepo $repo
     $r = Invoke-Install $box @('-WowDir', $box.Wow) -ScriptPath (Join-Path $repo 'scripts\install.ps1')
     Assert-Code $r 0
     Assert-Output $r 'Commit: [0-9a-f]{7,}\r?(\n|$)'
@@ -1170,16 +1236,37 @@ Test-Case 'commit line works from a checkout path with non-ASCII characters' {
 Test-Case 'commit line does not report a surrounding repository' {
     param($box)
     if (-not $gitAvailable) { return 'skip' }
-    $old = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        & git -C $box.Root init -q 2>&1 | Out-Null
-    } finally {
-        $ErrorActionPreference = $old
-    }
+    [void](Invoke-TestGit $box.Root @('init', '-q'))
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
     Assert-Output $r 'Commit: unknown \(this folder is not the top of a git checkout'
+}
+
+Test-Case 'test git setup ignores GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE' {
+    param($box)
+    if (-not $gitAvailable) { return 'skip' }
+    # A throwaway repository the variables point at, as a git hook would set them. GIT_WORK_TREE stays unset,
+    # so a leak would stage the sandbox files into that repository.
+    $other = Join-Path $box.Root 'other-repo'
+    [void](New-Item -ItemType Directory -Path $other)
+    Set-Content -LiteralPath (Join-Path $other 'keep.txt') -Value 'keep'
+    New-TestRepo $other
+    $state = { param($dir) (@(Invoke-TestGit $dir @('rev-parse', 'HEAD')) + @(Invoke-TestGit $dir @('ls-files')) +
+        @(Invoke-TestGit $dir @('status', '--porcelain'))) -join "`n" }
+    $before = & $state $other
+    $saved = @{}
+    foreach ($name in $gitEnvVars) { $saved[$name] = [System.Environment]::GetEnvironmentVariable($name) }
+    $env:GIT_DIR = Join-Path $other '.git'
+    $env:GIT_INDEX_FILE = Join-Path $other '.git\index'
+    try {
+        New-TestRepo $box.Repo
+    } finally {
+        foreach ($name in $gitEnvVars) { [System.Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    }
+    Assert-True ((& $state $other) -eq $before) 'the repository named by GIT_DIR was changed'
+    Assert-True (Test-Path -LiteralPath (Join-Path $box.Repo '.git')) 'the sandbox repository was not created'
+    $files = @(Invoke-TestGit $box.Repo @('ls-files'))
+    Assert-True ($files -contains 'BisChecklist/Core.lua') 'the sandbox repository has no commit of the add-on'
 }
 
 # --- Failures -------------------------------------------------------------------------------------------
@@ -1330,7 +1417,9 @@ Test-Case 'the install script has no switch to allow elevation' {
 }
 
 } finally {
-    $env:WOW_FOREVER_DIR = $savedEnv
+    foreach ($name in $sandboxedVars) {
+        [System.Environment]::SetEnvironmentVariable($name, $savedEnv[$name])
+    }
 }
 
 Write-Output ''

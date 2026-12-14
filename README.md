@@ -64,10 +64,12 @@ files, never starts the game, elevates or downloads anything, and refuses to run
 
 Exit codes: 0 installed or nothing to do; 1 refused (bad or missing folder, a link on the path, an incomplete
 source, run as administrator); 2 failed while preparing, reading or writing. After a 2 the message says whether
-anything was changed; if the add-on may be partly updated, fix the cause and run the script again. A changed file
-is first copied to a temporary name beside it, so a failed copy leaves the installed file as it was. If the
-final rename fails after the old file was deleted, the new copy stays under its temporary name, and the next run
-installs the file again and removes the leftover.
+anything was changed; if the add-on may be partly updated, fix the cause and run the script again. A 1 is
+normally given before anything changes, but a link that appears partway through a run is refused when it is found,
+and the add-on may then be partly updated: the message says so, and running the script again after removing the
+link finishes the install. A changed file is first copied to a temporary name beside it, so a failed copy leaves
+the installed file as it was. If the final rename fails after the old file was deleted, the new copy stays under
+its temporary name, and the next run installs the file again and removes the leftover.
 
 To install by hand instead:
 
