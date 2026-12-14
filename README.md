@@ -85,6 +85,8 @@ load on Classic Era clients.
 
 - `/bis` opens or closes the window (`/bischecklist` also works).
 - `/bis missing` prints what you don't have yet, with sources, to chat.
+- `/bis check` prints, for each entry, what the game says about its item ID: the game's name for it, "not loaded
+  yet" (run it again a moment later), or that the game does not know the ID.
 
 Statuses: **Equipped**, **In bags**, **In bank**, **Missing**, and **Unknown item** for list entries whose item ID
 isn't known yet. Bag and bank counts come from the game's item count (`C_Item.GetItemCount`). An item listed for
@@ -92,7 +94,14 @@ two slots, such as one trinket for both trinket slots, needs two copies. A worn 
 slot it is in, so a one-handed item listed under main hand but worn only in the off hand shows as Equipped.
 
 Entries with an unknown or unconfirmed detail show an orange TODO line in the window and in `/bis missing`; hover
-over a row to read the full source and TODO.
+over a row to read the full source, the TODO and the item ID.
+
+Item names in the window come from the game once it has loaded the item, in the item's quality colour; until then
+the row shows the list's own name. The window asks the game to load every listed item when it opens. An item ID the
+game turns down shows as **Not in game**.
+
+The game hides Lua errors unless the `scriptErrors` setting is on, so the add-on prints its own errors to chat
+("BiS Checklist: error while ..."). If you see one, please report it with the text.
 
 ## Unverified in game
 
@@ -107,7 +116,10 @@ Nothing here has run in game yet. These assumptions in particular need checking:
 - `debugstack` exists in game (ForeverAPI lists it, undocumented), but its output is unverified. It is used only to
   add a stack to tooltip error reports.
 - `TooltipDataProcessor` exists on Forever; if not, the add-on runs without tooltip lines.
-- The window layout (`BasicFrameTemplateWithInset`), and the TOC loading on interface 16001.
+- The window layout (`BasicFrameTemplateWithInset`, with a plain frame instead if the client lacks the template),
+  and the TOC loading on interface 16001.
+- `ITEM_DATA_LOAD_RESULT` reports `false` for an item ID the server does not know. Blizzard's docs say so; it has not
+  been seen in game.
 
 ## Out of combat only
 

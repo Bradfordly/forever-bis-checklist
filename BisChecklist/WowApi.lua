@@ -9,6 +9,11 @@
 --   InCombatLockdown     exists in game; return values unverified
 --   issecretvalue        verified in game
 --   TooltipDataProcessor not listed; only its file (TooltipDataHandler.lua) is, so it is guarded
+--   C_Item.GetItemNameByID, GetItemQualityByID, IsItemDataCachedByID, RequestLoadItemDataByID
+--                        exist in game; the first three return what Blizzard's docs say
+--   ITEM_DATA_LOAD_RESULT, GET_ITEM_INFO_RECEIVED  exist in game (RegisterEvent accepts them)
+--   C_XMLUtil.GetTemplateInfo  exists in game; return values unverified, so it is called through pcall
+--   scriptErrors         CVar, 0 by default: Lua errors are hidden from the player, hence Api.Guard
 
 local _, ns = ...
 ns = type(ns) == "table" and ns or {}
@@ -83,6 +88,56 @@ end
 
 function Api.Print(msg)
   print("|cff9482c9BiS Checklist|r: " .. msg)
+end
+
+-- Item data from the client. C_Item.GetItemNameByID, GetItemQualityByID, IsItemDataCachedByID and
+-- RequestLoadItemDataByID are verified in game by ForeverAPI. An item the client has not loaded yet has no name:
+-- the add-on asks for it and redraws on ITEM_DATA_LOAD_RESULT, whose second value is false for an ID the server
+-- does not know.
+
+-- The client's name and quality for an item, or nil when it has not loaded the item yet.
+function Api.ItemName(id)
+  if not (C_Item and C_Item.GetItemNameByID) then return nil end
+  local name = C_Item.GetItemNameByID(id)
+  if type(name) ~= "string" or name == "" then return nil end
+  local quality = C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(id)
+  return name, type(quality) == "number" and quality or nil
+end
+
+-- Asks the client to load an item it has not loaded yet. Returns true when it asked.
+function Api.RequestItem(id)
+  if not (C_Item and C_Item.RequestLoadItemDataByID) then return false end
+  if C_Item.IsItemDataCachedByID and C_Item.IsItemDataCachedByID(id) then return false end
+  C_Item.RequestLoadItemDataByID(id)
+  return true
+end
+
+-- Whether the client has an XML template. True when it cannot tell (no C_XMLUtil), so the add-on then tries it.
+function Api.HasTemplate(name)
+  if not (C_XMLUtil and C_XMLUtil.GetTemplateInfo) then return true end
+  local ok, info = pcall(C_XMLUtil.GetTemplateInfo, name)
+  return ok and info ~= nil
+end
+
+-- Runs fn(...) and returns true, or prints the error and returns false. The game hides Lua errors unless the
+-- scriptErrors setting is on (it is off by default), so a failure would otherwise leave an empty window and no
+-- clue. The error still goes to the game's error handler, for BugSack and the like. Each message is printed once
+-- a session, so an error on every bag update does not flood the chat.
+local reported = {}
+function Api.Guard(what, fn, ...)
+  local args, n = { ... }, select("#", ...)
+  local ok, err = pcall(function() return fn(unpack(args, 1, n)) end)
+  if ok then return true end
+  local msg = "error while " .. what .. ": " .. tostring(err)
+  if not reported[msg] then
+    reported[msg] = true
+    pcall(Api.Print, msg)
+  end
+  pcall(function()
+    local handler = geterrorhandler and geterrorhandler()
+    if handler then handler(err) end
+  end)
+  return false
 end
 
 ns.Api = Api

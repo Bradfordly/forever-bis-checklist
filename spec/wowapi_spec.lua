@@ -4,7 +4,7 @@ local Core = require("Core")
 
 local STUBS = {
   "GetInventoryItemID", "C_Item", "InCombatLockdown", "TooltipDataProcessor", "Enum", "issecretvalue",
-  "geterrorhandler", "debugstack",
+  "geterrorhandler", "debugstack", "C_XMLUtil",
 }
 
 -- Loads WowApi.lua the way the game does: with the add-on name and its shared table.
@@ -248,6 +248,107 @@ describe("WowApi", function()
       assert.has_no.errors(function() postCall({}, { id = 42 }) end)
       assert.matches("boom", reported)
       assert.is_nil(reported:find("stack broke", 1, true))
+    end)
+  end)
+
+  describe("ItemName", function()
+    it("returns the client's name and quality", function()
+      stubGame({})
+      _G.C_Item.GetItemNameByID = function(id) return id == 7 and "Seven" or nil end
+      _G.C_Item.GetItemQualityByID = function() return 4 end
+      local Api = loadApi()
+      local name, quality = Api.ItemName(7)
+      assert.are.equal("Seven", name)
+      assert.are.equal(4, quality)
+      assert.is_nil(Api.ItemName(8))
+    end)
+
+    it("is nil for an empty name, and when the client has no GetItemNameByID", function()
+      stubGame({})
+      _G.C_Item.GetItemNameByID = function() return "" end
+      assert.is_nil(loadApi().ItemName(7))
+      stubGame({})
+      assert.is_nil(loadApi().ItemName(7))
+    end)
+  end)
+
+  describe("RequestItem", function()
+    it("asks for an item the client has not loaded, and not for one it has", function()
+      stubGame({})
+      local asked = {}
+      _G.C_Item.RequestLoadItemDataByID = function(id) asked[#asked + 1] = id end
+      _G.C_Item.IsItemDataCachedByID = function(id) return id == 2 end
+      local Api = loadApi()
+      assert.is_true(Api.RequestItem(1))
+      assert.is_false(Api.RequestItem(2))
+      assert.are.same({ 1 }, asked)
+    end)
+
+    it("does nothing when the client cannot load items", function()
+      stubGame({})
+      assert.is_false(loadApi().RequestItem(1))
+    end)
+  end)
+
+  describe("HasTemplate", function()
+    it("follows C_XMLUtil.GetTemplateInfo, and a throwing call counts as missing", function()
+      stubGame({})
+      _G.C_XMLUtil = { GetTemplateInfo = function(name)
+        if name == "Broken" then error("bad") end
+        return name == "Here" and { type = "Frame" } or nil
+      end }
+      local Api = loadApi()
+      assert.is_true(Api.HasTemplate("Here"))
+      assert.is_false(Api.HasTemplate("Gone"))
+      assert.is_false(Api.HasTemplate("Broken"))
+    end)
+
+    it("assumes the template exists when the client has no C_XMLUtil", function()
+      stubGame({})
+      assert.is_true(loadApi().HasTemplate("Anything"))
+    end)
+  end)
+
+  describe("Guard", function()
+    it("runs the function with its arguments and returns true", function()
+      stubGame({})
+      local got
+      assert.is_true(loadApi().Guard("testing", function(a, b, c) got = { a, b, c } end, 1, nil, 3))
+      assert.are.same({ 1, nil, 3 }, got)
+    end)
+
+    it("prints a failure and hands it to the error handler, and returns false", function()
+      stubGame({})
+      local reported
+      _G.geterrorhandler = function() return function(err) reported = err end end
+      local Api = loadApi()
+      local printed = {}
+      Api.Print = function(msg) printed[#printed + 1] = msg end
+      assert.is_false(Api.Guard("testing", function() error("boom") end))
+      assert.matches("error while testing: .*boom", printed[1])
+      assert.matches("boom", reported)
+    end)
+
+    it("prints the same error once", function()
+      stubGame({})
+      local Api = loadApi()
+      local printed = {}
+      Api.Print = function(msg) printed[#printed + 1] = msg end
+      local function fail() error("same") end
+      Api.Guard("testing", fail)
+      Api.Guard("testing", fail)
+      Api.Guard("doing something else", fail)
+      assert.are.equal(2, #printed)
+    end)
+
+    it("still prints when there is no error handler, or it throws", function()
+      stubGame({})
+      _G.geterrorhandler = function() return function() error("handler broke") end end
+      local Api = loadApi()
+      local printed = {}
+      Api.Print = function(msg) printed[#printed + 1] = msg end
+      assert.has_no.errors(function() Api.Guard("testing", function() error("boom") end) end)
+      assert.are.equal(1, #printed)
     end)
   end)
 end)
