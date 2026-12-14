@@ -530,6 +530,14 @@ describe("UI", function()
       assert.is_table(t.loadWatcher())
     end)
 
+    it("registers the watcher's other event when the client refuses one", function()
+      local t = loadAddon()
+      t.game.failEvent = "ITEM_DATA_LOAD_RESULT"
+      bis("check")
+      local watcher = t.frames[#t.frames]
+      assert.is_true(watcher.events.GET_ITEM_INFO_RECEIVED)
+    end)
+
     it("opens without a close button when the client refuses that too", function()
       local t = loadAddon()
       t.game.template = "missing"
@@ -564,6 +572,16 @@ describe("UI", function()
       bis("")
       assert.matches("error while opening the window: .*cannot register GET_ITEM_INFO_RECEIVED", t.all())
       assert.matches("^Owned", t.header())
+    end)
+
+    it("registers the window's other events when the client refuses one", function()
+      local t = loadAddon()
+      t.game.failEvent = "BAG_UPDATE_DELAYED"
+      bis("")
+      local frame = t.mainFrame()
+      assert.is_true(frame.events.PLAYER_REGEN_DISABLED)
+      assert.is_true(frame.events.ITEM_DATA_LOAD_RESULT)
+      assert.is_true(frame.events.GET_ITEM_INFO_RECEIVED)
     end)
 
     it("still fills the window when asking for item data fails", function()
@@ -685,6 +703,45 @@ describe("UI", function()
       t.send("BAG_UPDATE_DELAYED")
       assert.are.equal(1, t.game.nameCalls[101])
       assert.is_nil(t.header():find("Not in game", 1, true))
+    end)
+
+    -- GET_ITEM_INFO_RECEIVED is said to send nil for an item that does not exist: that is not a success.
+    it("keeps the Not in game mark when a nil result follows a false one", function()
+      local t = loadAddon()
+      bis("")
+      t.send("ITEM_DATA_LOAD_RESULT", 101, false)
+      t.send("GET_ITEM_INFO_RECEIVED", 101, nil)
+      t.send("ITEM_DATA_LOAD_RESULT", 101, nil)
+      assert.matches("Not in game", t.row("Fixture Hood").status.text)
+      assert.matches("Not in game 1", t.header())
+    end)
+
+    it("keeps the mark in the watcher when a nil result follows a false one", function()
+      local t = loadAddon()
+      bis("check")
+      local watcher = t.loadWatcher()
+      watcher.scripts.OnEvent(watcher, "ITEM_DATA_LOAD_RESULT", 101, false)
+      watcher.scripts.OnEvent(watcher, "GET_ITEM_INFO_RECEIVED", 101, nil)
+      t.printed = {}
+      bis("check")
+      assert.matches("item 101: the game does not know this ID", t.printed[1])
+    end)
+
+    it("does not redraw for failed or nil results that change nothing", function()
+      local t = loadAddon()
+      local queued = {}
+      _G.C_Timer = { After = function(_, fn) queued[#queued + 1] = fn end }
+      bis("")
+      t.send("GET_ITEM_INFO_RECEIVED", 101, nil)
+      t.send("GET_ITEM_INFO_RECEIVED", 101, false)
+      t.send("ITEM_DATA_LOAD_RESULT", 101, nil)
+      assert.are.equal(0, #queued)
+      t.send("ITEM_DATA_LOAD_RESULT", 101, false)
+      assert.are.equal(1, #queued)
+      queued[1]()
+      t.send("ITEM_DATA_LOAD_RESULT", 101, false)
+      t.send("GET_ITEM_INFO_RECEIVED", 101, nil)
+      assert.are.equal(1, #queued)
     end)
 
     it("does not mark an item not in game from GET_ITEM_INFO_RECEIVED", function()
@@ -830,7 +887,8 @@ describe("UI", function()
       local t = loadAddon()
       t.game.nameError[101] = "names broke"
       bis("check")
-      assert.matches("Head: Fixture Hood: item 101: not loaded yet", t.all())
+      assert.matches("Head: Fixture Hood: item 101: could not read its name", t.all())
+      assert.is_nil(t.all():find("not loaded yet", 1, true))
       assert.matches("Neck: Fixture Chain: no item ID in the list", t.all())
       assert.matches("error while reading the name of item 101: .*names broke", t.all())
       assert.is_nil(t.all():find("error while checking item IDs", 1, true))

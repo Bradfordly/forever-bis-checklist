@@ -73,15 +73,21 @@ local function listed(itemID)
 end
 
 -- Records one load event for an item on the list: ITEM_DATA_LOAD_RESULT with false marks the ID not in game, and
--- any load that did not fail (either event) clears the mark. Returns false for any other item.
+-- only a load that succeeded (success true, from either event) clears the mark. Anything else (false from
+-- GET_ITEM_INFO_RECEIVED, or nil, which it is said to send for an item that does not exist) changes nothing.
+-- Returns true when the window should redraw: the load succeeded or the mark changed. So a stream of failed or nil
+-- results cannot keep the window redrawing, and items not on the list never do.
 local function recordLoad(event, itemID, success)
   if not listed(itemID) then return false end
-  if success ~= false then
+  if success == true then
     notInGame[itemID] = nil
-  elseif event == "ITEM_DATA_LOAD_RESULT" then
-    notInGame[itemID] = true
+    return true
   end
-  return true
+  if success == false and event == "ITEM_DATA_LOAD_RESULT" and not notInGame[itemID] then
+    notInGame[itemID] = true
+    return true
+  end
+  return false
 end
 
 local function onLoadEvent(_, event, itemID, success)
@@ -89,7 +95,9 @@ local function onLoadEvent(_, event, itemID, success)
 end
 
 -- One frame for the session, kept even when registering fails, so a later try registers it instead of making
--- another.
+-- another. Each event is registered on its own, so one the client refuses does not keep the other from working;
+-- the watcher counts as started only once both are registered.
+local LOAD_EVENTS = { "ITEM_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED" }
 local loadWatcher, watching
 local function watchLoads()
   if watching then return end
@@ -97,9 +105,11 @@ local function watchLoads()
     loadWatcher = CreateFrame("Frame")
     loadWatcher:SetScript("OnEvent", onLoadEvent)
   end
-  loadWatcher:RegisterEvent("ITEM_DATA_LOAD_RESULT")
-  loadWatcher:RegisterEvent("GET_ITEM_INFO_RECEIVED")
-  watching = true
+  local all = true
+  for _, event in ipairs(LOAD_EVENTS) do
+    if not guard("watching item loads", loadWatcher.RegisterEvent, loadWatcher, event) then all = false end
+  end
+  watching = all
 end
 
 -- Asks the game to load every listed item it has not loaded, except IDs it has already turned down. Each request
@@ -158,12 +168,13 @@ local function summaryText(rows)
 end
 
 -- The game's name and quality for an item, or nil: not loaded yet, turned down (not asked for), or the call
--- failed. A failure is reported and guarded per item, so it cannot stop the items after it.
+-- failed, when a third value, true, says so. A failure is reported and guarded per item, so it cannot stop the
+-- items after it.
 local function gameName(id)
   if notInGame[id] then return nil end
   local name, quality
-  guard("reading the name of item " .. id, function() name, quality = Api.ItemName(id) end)
-  return name, quality
+  local ok = guard("reading the name of item " .. id, function() name, quality = Api.ItemName(id) end)
+  return name, quality, not ok
 end
 
 -- The item's name as the game has it, in its quality colour, or the list's name until the game has loaded it.
@@ -375,9 +386,8 @@ local function buildFrame()
         self:Hide()
         return
       end
-      guard("opening the window", function()
-        for _, event in ipairs(WINDOW_EVENTS) do self:RegisterEvent(event) end
-      end)
+      -- Each on its own, so one the client refuses does not keep the window from hearing the others.
+      for _, event in ipairs(WINDOW_EVENTS) do guard("opening the window", self.RegisterEvent, self, event) end
       guard("loading item data", requestItems)
       guard("filling in the window", ns.Refresh)
     end)
@@ -444,8 +454,10 @@ local function printCheck()
     elseif notInGame[id] then
       said = "item " .. id .. ": the game does not know this ID"
     else
-      local name = gameName(id)
-      if not name then
+      local name, _, failed = gameName(id)
+      if failed then
+        said = "item " .. id .. ": could not read its name (the error is above)"
+      elseif not name then
         said = "item " .. id .. ": not loaded yet, try again in a moment"
       elseif name == e.name then
         said = "item " .. id .. ": OK, " .. statusText(row.status)

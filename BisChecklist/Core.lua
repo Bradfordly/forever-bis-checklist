@@ -62,10 +62,9 @@ function Core.IsOwned(status)
   return status == Core.EQUIPPED or status == Core.BAGS or status == Core.BANK
 end
 
--- How many copies a snapshot map holds: a count, or true for one (an older equipped set).
+-- How many copies a snapshot map holds.
 local function count(map, id)
   local n = map and map[id]
-  if n == true then return 1 end
   return type(n) == "number" and n or 0
 end
 
@@ -98,11 +97,6 @@ local function newAllocator(snapshot)
   end
 end
 
--- Status of one entry on its own. Core.Rows is the one to use for a whole list,
--- because it shares copies between entries with the same item ID.
-function Core.Status(entry, snapshot)
-  return newAllocator(snapshot)(entry)
-end
 
 local function sortedEntries(list)
   local copy = {}

@@ -76,8 +76,9 @@ To install by hand instead:
 1. Copy the `BisChecklist` folder into `_forever_/Interface/AddOns/`, so the path is
    `_forever_/Interface/AddOns/BisChecklist/BisChecklist.toc`. The folder must be named `BisChecklist`. It carries its
    own copy of the MIT licence.
-2. Restart the game client. `/reload` is not enough for a new install, or for an update that adds a file: the game
-   only finds new files when it starts. It is enough when an update only changes files that were already there.
+2. Restart the game client: the game only finds new files when it starts. `/reload` is enough only when an update
+   changes Lua files that were already installed; for a new install, or an update that adds a file or changes the
+   TOC, restart the client.
 
 It targets the WoW: Forever client (`## Interface: 16001`); the script warns if the TOC does not list it. It does not
 load on Classic Era clients.
