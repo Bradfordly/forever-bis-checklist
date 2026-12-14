@@ -27,7 +27,6 @@ describe("Core.SLOTS", function()
     for i, slot in ipairs(Core.SLOTS) do
       assert.is_string(slot.key)
       assert.is_string(slot.label)
-      assert.is_number(slot.invSlot)
       assert.is_nil(seen[slot.key], "duplicate slot " .. slot.key)
       seen[slot.key] = i
     end

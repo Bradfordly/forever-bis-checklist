@@ -17,24 +17,25 @@ Core.BANK = "bank"
 Core.MISSING = "missing"
 Core.UNKNOWN = "unknown"
 
--- Paper-doll order. invSlot is the inventory slot number GetInventoryItemID takes.
+-- Paper-doll order. The main hand holds a two-handed staff, so there is no off-hand slot.
+-- Which inventory slot an item is worn in does not matter: WowApi scans every equipped slot.
 Core.SLOTS = {
-  { key = "head",     label = "Head",      invSlot = 1 },
-  { key = "neck",     label = "Neck",      invSlot = 2 },
-  { key = "shoulder", label = "Shoulders", invSlot = 3 },
-  { key = "back",     label = "Back",      invSlot = 15 },
-  { key = "chest",    label = "Chest",     invSlot = 5 },
-  { key = "wrist",    label = "Wrist",     invSlot = 9 },
-  { key = "hands",    label = "Hands",     invSlot = 10 },
-  { key = "waist",    label = "Waist",     invSlot = 6 },
-  { key = "legs",     label = "Legs",      invSlot = 7 },
-  { key = "feet",     label = "Feet",      invSlot = 8 },
-  { key = "finger1",  label = "Ring 1",    invSlot = 11 },
-  { key = "finger2",  label = "Ring 2",    invSlot = 12 },
-  { key = "trinket1", label = "Trinket 1", invSlot = 13 },
-  { key = "trinket2", label = "Trinket 2", invSlot = 14 },
-  { key = "mainhand", label = "Main hand", invSlot = 16 }, -- a two-handed staff: no off-hand slot
-  { key = "ranged",   label = "Wand",      invSlot = 18 }, -- slot 18 unverified in game; the worn scan covers 1-19
+  { key = "head",     label = "Head" },
+  { key = "neck",     label = "Neck" },
+  { key = "shoulder", label = "Shoulders" },
+  { key = "back",     label = "Back" },
+  { key = "chest",    label = "Chest" },
+  { key = "wrist",    label = "Wrist" },
+  { key = "hands",    label = "Hands" },
+  { key = "waist",    label = "Waist" },
+  { key = "legs",     label = "Legs" },
+  { key = "feet",     label = "Feet" },
+  { key = "finger1",  label = "Ring 1" },
+  { key = "finger2",  label = "Ring 2" },
+  { key = "trinket1", label = "Trinket 1" },
+  { key = "trinket2", label = "Trinket 2" },
+  { key = "mainhand", label = "Main hand" },
+  { key = "ranged",   label = "Wand" },
 }
 
 local slotIndex = {}

@@ -25,7 +25,8 @@ It targets the WoW: Forever client (`## Interface: 16001`). It does not load on 
 
 Statuses: **Equipped**, **In bags**, **In bank**, **Missing**, and **Unknown item** for list entries whose item ID
 isn't known yet. Bag and bank counts come from the game's item count (`C_Item.GetItemCount`). An item listed for
-two slots, such as one trinket for both trinket slots, needs two copies.
+two slots, such as one trinket for both trinket slots, needs two copies. A worn item counts as Equipped whichever
+slot it is in, so a one-handed item listed under main hand but worn only in the off hand shows as Equipped.
 
 Entries with an unknown or unconfirmed detail show an orange TODO line in the window and in `/bis missing`; hover
 over a row to read the full source and TODO.
@@ -39,7 +40,9 @@ Nothing here has run in game yet. These assumptions in particular need checking:
 - `C_Item.GetItemCount` includes worn copies, as on modern clients. The add-on subtracts worn copies from the bag
   count; if the game does not include them, an item worn and also carried shows one copy too few.
 - Equipped slots are numbered 1 to 19. The add-on scans all of them for worn copies, so the wand counts as worn
-  whichever slot it sits in; the assumed slot 18 only labels the list.
+  whichever slot it sits in.
+- `debugstack` exists in game (ForeverAPI lists it, undocumented), but its output is unverified. It is used only to
+  add a stack to tooltip error reports.
 - `TooltipDataProcessor` exists on Forever; if not, the add-on runs without tooltip lines.
 - The window layout (`BasicFrameTemplateWithInset`), and the TOC loading on interface 16001.
 

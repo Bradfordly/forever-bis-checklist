@@ -213,12 +213,41 @@ describe("WowApi", function()
       assert.matches("boom\n.*stack traceback", reported)
     end)
 
-    it("never lets a failing error handler throw into the tooltip", function()
+    it("prints the original error when the error handler throws", function()
       stubGame({})
       stubTooltips()
       _G.geterrorhandler = function() return function() error("handler broke") end end
+      local Api = loadApi()
+      local printed = {}
+      Api.Print = function(msg) printed[#printed + 1] = msg end
+      Api.HookItemTooltips(function() error("boom") end)
+      assert.has_no.errors(function() postCall({}, { id = 42 }) end)
+      assert.are.equal(1, #printed)
+      assert.matches("tooltip error: .*boom", printed[1])
+      assert.is_nil(printed[1]:find("handler broke", 1, true))
+    end)
+
+    it("prints the original error when there is no error handler", function()
+      stubGame({})
+      stubTooltips()
+      local Api = loadApi()
+      local printed = {}
+      Api.Print = function(msg) printed[#printed + 1] = msg end
+      Api.HookItemTooltips(function() error("boom") end)
+      postCall({}, { id = 42 })
+      assert.matches("boom", printed[1])
+    end)
+
+    it("still reports the original error when debugstack throws", function()
+      stubGame({})
+      stubTooltips()
+      local reported
+      _G.geterrorhandler = function() return function(err) reported = err end end
+      _G.debugstack = function() error("stack broke") end
       loadApi().HookItemTooltips(function() error("boom") end)
       assert.has_no.errors(function() postCall({}, { id = 42 }) end)
+      assert.matches("boom", reported)
+      assert.is_nil(reported:find("stack broke", 1, true))
     end)
   end)
 end)
