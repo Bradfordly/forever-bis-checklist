@@ -26,7 +26,7 @@ local function newWidget(name)
   end
   function w:SetShown(show) if show then self:Show() else self:Hide() end end
   function w:SetText(text) self.text = text end
-  function w:CreateFontString() return newWidget() end
+  w.CreateFontString = function() return newWidget() end
   return setmetatable(w, { __index = function() return noop end })
 end
 
