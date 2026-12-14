@@ -348,10 +348,8 @@ local function buildFrame()
     end)
     p.scripted = true
   end
-  if not p.special then
-    table.insert(UISpecialFrames, NAME) -- Escape closes it
-    p.special = true
-  end
+  -- Last, so it runs once: nothing after it can fail and send the next /bis through the build again.
+  table.insert(UISpecialFrames, NAME) -- Escape closes it
   frame, header, rows = f, p.header, p.rows
 end
 
