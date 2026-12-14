@@ -27,13 +27,19 @@ $gitAvailable = [bool](Get-Command git -ErrorAction SilentlyContinue)
 
 # --- Sandbox --------------------------------------------------------------------------------------------
 
-function Copy-Checkout([string]$Repo, [string]$DefaultWowDir) {
+# Copies the add-on and install.ps1 into $Repo, patching the script for the sandbox. $Elevated is 'false' (the
+# normal cases, so they also run on CI runners, which are always elevated), 'true' (to test the refusal on any
+# machine) or 'real' (unpatched detection).
+function Copy-Checkout([string]$Repo, [string]$DefaultWowDir, [string]$Elevated = 'false') {
     [void](New-Item -ItemType Directory -Path (Join-Path $Repo 'scripts') -Force)
     $text = [System.IO.File]::ReadAllText($installScript)
     # Point the default game folder into the sandbox, so no test can ever reach a real install.
     $line = '$DefaultWowDir = ''C:\Program Files (x86)\World of Warcraft\_forever_'''
     if (-not $text.Contains($line)) { throw 'install.ps1 no longer has the expected $DefaultWowDir line' }
     $text = $text.Replace($line, "`$DefaultWowDir = '$($DefaultWowDir -replace "'", "''")'")
+    $check = '$principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)'
+    if (-not $text.Contains($check)) { throw 'install.ps1 no longer has the expected elevation check' }
+    if ($Elevated -ne 'real') { $text = $text.Replace($check, "`$$Elevated") }
     [System.IO.File]::WriteAllText((Join-Path $Repo 'scripts\install.ps1'), $text, (New-Object System.Text.UTF8Encoding($true)))
     Copy-Item -LiteralPath $addonSource -Destination (Join-Path $Repo 'BisChecklist') -Recurse
 }
@@ -133,11 +139,9 @@ function New-Junction([string]$Link, [string]$To) {
 
 # --- Running the script ---------------------------------------------------------------------------------
 
-function Invoke-Install($Box, [string[]]$Arguments, [string]$InputText = $null, [string]$ScriptPath = $null,
-                        [switch]$NoAllowElevated) {
+function Invoke-Install($Box, [string[]]$Arguments, [string[]]$InputText = $null, [string]$ScriptPath = $null) {
     if (-not $ScriptPath) { $ScriptPath = $Box.Script }
     $all = @($Arguments)
-    if ($isElevated -and -not $NoAllowElevated) { $all += '-AllowElevated' }
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -153,6 +157,64 @@ function Invoke-Install($Box, [string[]]$Arguments, [string]$InputText = $null, 
         $ErrorActionPreference = $old
     }
     return New-Object PSObject -Property @{ Code = $code; Output = (@($lines) -join "`n") }
+}
+
+# Starts the script with -Confirm and a stdin the test writes to, so a test can change the disk while the script
+# waits at a prompt. Returns the process; finish with Complete-Install.
+function Start-Install($Box, [string[]]$Arguments) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo 'powershell.exe'
+    $quoted = @($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $psi.Arguments = "-NoProfile -ExecutionPolicy RemoteSigned -File `"$($Box.Script)`" -Confirm $quoted"
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $out = $p.StandardOutput.ReadToEndAsync()
+    $err = $p.StandardError.ReadToEndAsync()
+    return New-Object PSObject -Property @{ Process = $p; Out = $out; Err = $err }
+}
+
+function Complete-Install($Run) {
+    $Run.Process.StandardInput.Close()
+    if (-not $Run.Process.WaitForExit(60000)) {
+        $Run.Process.Kill()
+        throw 'install.ps1 did not finish'
+    }
+    return New-Object PSObject -Property @{
+        Code = $Run.Process.ExitCode
+        Output = ($Run.Out.Result + "`n" + $Run.Err.Result)
+    }
+}
+
+function Wait-Until([scriptblock]$Condition, [string]$What) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not (& $Condition)) {
+        if ($sw.Elapsed.TotalSeconds -gt 60) { throw "timed out waiting for $What" }
+        Start-Sleep -Milliseconds 100
+    }
+}
+
+function Find-FreeDrive([switch]$Last) {
+    $free = @([char[]]'QRSTUVWXYZ' | Where-Object { -not (Test-Path "${_}:\") })
+    if ($free.Count -eq 0) { return $null }
+    if ($Last) { return $free[-1] }
+    return $free[0]
+}
+
+function Add-DenyRule([string]$Path, [string]$Rights, [string]$Inherit = 'ContainerInherit, ObjectInherit') {
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $acl = Get-Acl -LiteralPath $Path
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($me, $Rights, $Inherit, 'None', 'Deny')
+    $acl.AddAccessRule($rule)
+    Set-Acl -LiteralPath $Path -AclObject $acl
+    return $rule
+}
+
+function Remove-DenyRule([string]$Path, $Rule) {
+    $acl = Get-Acl -LiteralPath $Path
+    [void]$acl.RemoveAccessRule($Rule)
+    Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
 # --- Assertions -----------------------------------------------------------------------------------------
@@ -329,11 +391,64 @@ Test-Case 'a hard link in the target is replaced, not written through' {
     $core = Join-Path $box.Target 'Core.lua'
     Remove-Item -LiteralPath $core
     [void](New-Item -ItemType HardLink -Path $core -Value $outside)
+    # Attributes are shared through the link: Hidden and Archive must survive.
+    (Get-Item -LiteralPath $outside -Force).Attributes = 'Hidden, Archive'
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
     Assert-Output $r 'copied \(updated\): Core\.lua'
     Assert-True ((Get-Content -LiteralPath $outside) -eq '-- outside') 'file outside the target was overwritten'
+    $attrs = (Get-Item -LiteralPath $outside -Force).Attributes
+    Assert-True ($attrs -eq ([System.IO.FileAttributes]'Hidden, Archive')) "attributes of the outside file changed to $attrs"
     Assert-Mirrored $box
+}
+
+Test-Case 'a failed copy leaves the installed file in place' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    $core = Join-Path $box.Target 'Core.lua'
+    $installed = Get-Content -LiteralPath $core -Raw
+    Add-Content -LiteralPath (Join-Path $box.Source 'Core.lua') -Value '-- changed'
+    # Deny creating files in the add-on folder only: the old file could still be deleted.
+    $rule = Add-DenyRule $box.Target 'CreateFiles' 'None'
+    try {
+        $r = Invoke-Install $box @('-WowDir', $box.Wow)
+        $r2 = Invoke-Install $box @('-WowDir', $box.Wow)
+    } finally {
+        Remove-DenyRule $box.Target $rule
+    }
+    Assert-Code $r 2
+    Assert-Code $r2 2
+    Assert-True ((Get-Content -LiteralPath $core -Raw) -eq $installed) 'Core.lua was lost or changed'
+    Assert-True (@(Get-ChildItem -LiteralPath $box.Target -Force -Filter '*.tmp').Count -eq 0) 'a temporary file was left'
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    Assert-Mirrored $box
+}
+
+Test-Case 'links are checked again right before each write' {
+    param($box)
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Source 'Media'))
+    Set-Content -LiteralPath (Join-Path $box.Source 'Media\icon.txt') -Value 'icon'
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    Set-Content -LiteralPath (Join-Path $box.Target 'Stale1.lua') -Value '-- 1'
+    Set-Content -LiteralPath (Join-Path $box.Target 'Stale2.lua') -Value '-- 2'
+    Set-Content -LiteralPath (Join-Path $box.Source 'Media\icon.txt') -Value 'icon v2'
+    $elsewhere = Join-Path $box.Root 'elsewhere'
+    [void](New-Item -ItemType Directory -Path $elsewhere)
+    Set-Content -LiteralPath (Join-Path $elsewhere 'icon.txt') -Value 'keep me'
+    # Planned: remove Stale1, remove Stale2, copy Media\icon.txt. While the script waits at the second prompt,
+    # Media becomes a junction; the copy after it must be refused.
+    $run = Start-Install $box @('-WowDir', $box.Wow)
+    $run.Process.StandardInput.WriteLine('Y')
+    Wait-Until { -not (Test-Path -LiteralPath (Join-Path $box.Target 'Stale1.lua')) } 'the first removal'
+    Move-Item -LiteralPath (Join-Path $box.Target 'Media') -Destination (Join-Path $box.Root 'MediaMoved')
+    New-Junction (Join-Path $box.Target 'Media') $elsewhere
+    $run.Process.StandardInput.WriteLine('Y')
+    $run.Process.StandardInput.WriteLine('Y')
+    $r = Complete-Install $run
+    Assert-Code $r 1
+    Assert-Output $r 'junction or symbolic link'
+    Assert-True ((Get-Snapshot $elsewhere) -match '^icon\.txt [0-9A-F-]+$') 'something was written behind the junction'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $elsewhere 'icon.txt')) -eq 'keep me') 'file behind the junction changed'
 }
 
 # --- WhatIf and Confirm ---------------------------------------------------------------------------------
@@ -362,13 +477,52 @@ Test-Case 'WhatIf changes nothing on an installed folder' {
     Assert-True ((Get-Snapshot $box.Wow) -eq $before) '_forever_ changed'
 }
 
+Test-Case 'Confirm: keeping a file keeps its folder, and the run still succeeds' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Target 'Stale'))
+    Set-Content -LiteralPath (Join-Path $box.Target 'Stale\x.lua') -Value '-- x'
+    # No to removing Stale\x.lua; the folder removal must then be skipped, not attempted.
+    $r = Invoke-Install $box @('-WowDir', $box.Wow, '-Confirm') -InputText @('N', 'Y', 'Y', 'Y')
+    Assert-Code $r 0
+    Assert-Output $r 'skipped: Stale\\ \(not empty'
+    Assert-True (Test-Path -LiteralPath (Join-Path $box.Target 'Stale\x.lua')) 'the kept file was removed'
+}
+
+Test-Case 'Confirm: a folder not created skips the copies into it' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Source 'Media'))
+    Set-Content -LiteralPath (Join-Path $box.Source 'Media\icon.txt') -Value 'icon'
+    # No to creating Media; then yes to anything else.
+    $r = Invoke-Install $box @('-WowDir', $box.Wow, '-Confirm') -InputText @('N', 'Y', 'Y', 'Y')
+    Assert-Code $r 0
+    Assert-Output $r 'skipped: Media\\icon\.txt \(its folder was not created\)'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $box.Target 'Media'))) 'Media was created'
+}
+
+Test-Case 'Confirm: a kept file or folder in the way of the other type is skipped' {
+    param($box)
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Source 'Media'))
+    Set-Content -LiteralPath (Join-Path $box.Source 'Media\icon.txt') -Value 'icon'
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Target 'Core.lua') -Force)
+    Set-Content -LiteralPath (Join-Path $box.Target 'Core.lua\inner.lua') -Value '-- inner'
+    Set-Content -LiteralPath (Join-Path $box.Target 'Media') -Value 'a file, not a folder'
+    # No to every prompt: the two removals are declined, so nothing may be built on top of them.
+    $r = Invoke-Install $box @('-WowDir', $box.Wow, '-Confirm') -InputText @('N', 'N', 'N', 'N', 'N', 'N', 'N', 'N', 'N', 'N')
+    Assert-Code $r 0
+    Assert-Output $r 'skipped: Media\\ \(a file that was kept is in the way\)'
+    Assert-Output $r 'skipped: Core\.lua \(a folder that was kept is in the way\)'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $box.Target 'Media')) -eq 'a file, not a folder') 'Media file changed'
+}
+
 Test-Case 'Confirm answered No to All changes and reports nothing' {
     param($box)
     Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
     Set-Content -LiteralPath (Join-Path $box.Target 'Stale.lua') -Value '-- stale'
     Add-Content -LiteralPath (Join-Path $box.Source 'Core.lua') -Value '-- changed'
     $before = Get-Snapshot $box.Wow
-    $r = Invoke-Install $box @('-WowDir', $box.Wow, '-Confirm') -InputText 'L'
+    $r = Invoke-Install $box @('-WowDir', $box.Wow, '-Confirm') -InputText @('L')
     Assert-Code $r 0
     Assert-NoOutput $r 'copied \(|removed: '
     Assert-Output $r 'Nothing changed'
@@ -474,7 +628,7 @@ Test-Case 'refuses a .. segment, trailing dots and wildcards' {
 
 Test-Case 'refuses a drive that does not exist' {
     param($box)
-    $free = @([char[]]'QRSTUVWXYZ' | Where-Object { -not (Test-Path "${_}:\") }) | Select-Object -First 1
+    $free = Find-FreeDrive
     if (-not $free) { return 'skip' }
     $r = Invoke-Install $box @('-WowDir', "${free}:\Games\_forever_")
     Assert-Code $r 1
@@ -584,7 +738,7 @@ Test-Case 'refuses a target containing .git' {
 
 Test-Case 'refuses a checkout at the target reached through a subst drive' {
     param($box)
-    $free = @([char[]]'QRSTUVWXYZ' | Where-Object { -not (Test-Path "${_}:\") }) | Select-Object -Last 1
+    $free = Find-FreeDrive -Last
     if (-not $free) { return 'skip' }
     $addons = Join-Path $box.Wow 'Interface\AddOns'
     Copy-Checkout $box.Target $box.Wow
@@ -600,6 +754,44 @@ Test-Case 'refuses a checkout at the target reached through a subst drive' {
     Assert-Output $r 'overlap'
     Assert-True (Test-Path -LiteralPath (Join-Path $box.Target '.git')) 'the checkout .git was deleted'
     Assert-True (Test-Path -LiteralPath (Join-Path $box.Target 'scripts\install.ps1')) 'the checkout was changed'
+}
+
+Test-Case 'refuses a _forever_ reached through a subst drive' {
+    param($box)
+    $free = Find-FreeDrive -Last
+    if (-not $free) { return 'skip' }
+    # Behind a subst drive, junctions in the real path cannot be seen; the real path must be passed.
+    & subst.exe "${free}:" (Split-Path -Parent $box.Wow) | Out-Null
+    try {
+        Assert-True (Test-Path "${free}:\_forever_") 'subst drive was not created'
+        $r = Invoke-Install $box @('-WowDir', "${free}:\_forever_")
+    } finally {
+        & subst.exe "${free}:" /D | Out-Null
+    }
+    Assert-Code $r 1
+    Assert-Output $r 'resolves to'
+    Assert-Output $r 'Pass the real path'
+    Assert-NotInstalled $box
+}
+
+Test-Case 'a cmd trailing backslash before the quote gets a clear message' {
+    param($box)
+    # The raw command line cmd hands over for: -WowDir "C:\...\_forever_\" -WhatIf. Started directly, not
+    # through cmd, so the sandbox path is never parsed by cmd.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo 'powershell.exe'
+    $psi.Arguments = "-NoProfile -ExecutionPolicy RemoteSigned -File `"$($box.Script)`" -WowDir `"$($box.Wow)\`" -WhatIf"
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $out = $p.StandardOutput.ReadToEndAsync()
+    $err = $p.StandardError.ReadToEndAsync()
+    $p.WaitForExit()
+    $r = New-Object PSObject -Property @{ Code = $p.ExitCode; Output = ($out.Result + "`n" + $err.Result) }
+    Assert-Code $r 1
+    Assert-Output $r 'double quote'
+    Assert-Output $r 'Remove the trailing backslash'
+    Assert-NotInstalled $box
 }
 
 Test-Case 'refuses a target file name ending in a dot' {
@@ -682,10 +874,36 @@ Test-Case 'commit line marks local changes' {
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
     Assert-Output $r 'Commit: [0-9a-f]{7,}\r?(\n|$)'
+    # An edit hidden from git status by skip-worktree is still reported.
+    $ErrorActionPreference = 'Continue'
+    try {
+        & git -C $box.Repo update-index --skip-worktree BisChecklist/Data.lua 2>&1 | Out-Null
+    } finally {
+        $ErrorActionPreference = $old
+    }
+    Add-Content -LiteralPath (Join-Path $box.Source 'Data.lua') -Value '-- hidden edit'
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 0
+    Assert-Output $r 'Commit: [0-9a-f]{7,} \(maybe modified: 1 files .*skip-worktree'
     Set-Content -LiteralPath (Join-Path $box.Source 'Untracked.lua') -Value '-- new'
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
     Assert-Output $r 'Commit: [0-9a-f]{7,} \(modified'
+}
+
+Test-Case 'commit line does not report a surrounding repository' {
+    param($box)
+    if (-not $gitAvailable) { return 'skip' }
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & git -C $box.Root init -q 2>&1 | Out-Null
+    } finally {
+        $ErrorActionPreference = $old
+    }
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 0
+    Assert-Output $r 'Commit: unknown \(this folder is not the top of a git checkout'
 }
 
 # --- Failures -------------------------------------------------------------------------------------------
@@ -694,21 +912,18 @@ Test-Case 'a refused write fails with the permission error and a hint' {
     param($box)
     $addons = Join-Path $box.Wow 'Interface\AddOns'
     [void](New-Item -ItemType Directory -Path $addons)
-    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $acl = Get-Acl -LiteralPath $addons
-    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($me, 'Write', 'ContainerInherit, ObjectInherit', 'None', 'Deny')
-    $acl.AddAccessRule($rule)
-    Set-Acl -LiteralPath $addons -AclObject $acl
+    $rule = Add-DenyRule $addons 'Write'
     try {
         $r = Invoke-Install $box @('-WowDir', $box.Wow)
     } finally {
-        $acl = Get-Acl -LiteralPath $addons
-        [void]$acl.RemoveAccessRule($rule)
-        Set-Acl -LiteralPath $addons -AclObject $acl
+        Remove-DenyRule $addons $rule
     }
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
     Assert-Code $r 2
     Assert-Output $r 'Permission denied'
-    Assert-Output $r 'icacls'
+    # The grant names this account, never %USERNAME% (the admin account's name in an admin prompt).
+    Assert-Output $r ([regex]::Escape("/grant `"${me}:(OI)(CI)M`""))
+    Assert-NoOutput $r '%USERNAME%'
     Assert-Output $r 'Do not run this script as administrator'
 }
 
@@ -747,13 +962,49 @@ Test-Case 'a locked file while applying fails with exit 2 and says to run again'
     Assert-Mirrored $box
 }
 
-Test-Case 'refuses to run elevated' {
+Test-Case 'a failure to compile the path helper exits 2 and changes nothing' {
+    param($box)
+    # Add-Type compiles through %TEMP%; a file there instead of a folder makes it fail.
+    $notADir = Join-Path $box.Root 'temp-is-a-file'
+    Set-Content -LiteralPath $notADir -Value 'x'
+    $saved = $env:TEMP, $env:TMP
+    $env:TEMP = $notADir
+    $env:TMP = $notADir
+    try {
+        $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    } finally {
+        $env:TEMP, $env:TMP = $saved
+    }
+    Assert-Code $r 2
+    Assert-Output $r 'Could not compile the path helper'
+    Assert-Output $r 'Nothing was changed'
+    Assert-NotInstalled $box
+}
+
+Test-Case 'refuses to run elevated (detection forced on)' {
+    param($box)
+    Copy-Checkout (Join-Path $box.Root 'repo-elevated') $box.Wow 'true'
+    $r = Invoke-Install $box @('-WowDir', $box.Wow) -ScriptPath (Join-Path $box.Root 'repo-elevated\scripts\install.ps1')
+    Assert-Code $r 1
+    Assert-Output $r 'Refusing to run as administrator'
+    Assert-Output $r 'install by hand'
+    Assert-NotInstalled $box
+}
+
+Test-Case 'refuses to run elevated (real detection, elevated runs only)' {
     param($box)
     if (-not $isElevated) { return 'skip' }
-    $r = Invoke-Install $box @('-WowDir', $box.Wow) -NoAllowElevated
+    Copy-Checkout (Join-Path $box.Root 'repo-real') $box.Wow 'real'
+    $r = Invoke-Install $box @('-WowDir', $box.Wow) -ScriptPath (Join-Path $box.Root 'repo-real\scripts\install.ps1')
     Assert-Code $r 1
     Assert-Output $r 'Refusing to run as administrator'
     Assert-NotInstalled $box
+}
+
+Test-Case 'the install script has no switch to allow elevation' {
+    param($box)
+    $params = (Get-Command $installScript).Parameters.Keys
+    Assert-True (@($params | Where-Object { $_ -match 'Elevat|Admin' }).Count -eq 0) "unexpected parameter: $($params -join ', ')"
 }
 
 } finally {

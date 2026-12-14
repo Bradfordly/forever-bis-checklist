@@ -13,13 +13,10 @@
     drive letter whose last folder is _forever_.
 
     Exit codes: 0 installed (or nothing to do), 1 refused (bad path, missing folder, bad source, elevated),
-    2 failed while reading or writing.
+    2 failed while preparing, reading or writing.
 
 .PARAMETER WowDir
     The _forever_ folder of the WoW: Forever client, as a full path such as D:\Games\World of Warcraft\_forever_.
-
-.PARAMETER AllowElevated
-    Run even as administrator. For CI runners, which are always elevated; do not use it otherwise.
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\install.ps1
@@ -30,8 +27,7 @@
 # Windows PowerShell 5.1: no PowerShell 7 syntax (&&, ||, ?:, ??) in this file.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [string]$WowDir,
-    [switch]$AllowElevated
+    [string]$WowDir
 )
 
 Set-StrictMode -Version 2.0
@@ -65,18 +61,36 @@ function Test-ReparsePoint([string]$Path) {
 # Refuses when $Path, or any folder above it up to and including $Top (the drive root when $Top is empty), is a
 # junction or symbolic link. Called while planning and again right before each write or delete.
 function Assert-NoLink([string]$Path, [string]$Top, [string]$Label) {
+    $chain = New-Object System.Collections.Generic.List[string]
     $p = $Path
     while ($p) {
-        if (Test-ReparsePoint $p) {
-            Stop-Install ("$Label goes through a junction or symbolic link, which is refused: $p`n" +
+        $chain.Insert(0, $p)
+        if ($Top -and $p -ieq $Top) { break }
+        $p = [System.IO.Path]::GetDirectoryName($p)
+    }
+    # From the top down: reading the attributes of a path resolves every link above it, so a link to a network
+    # share must be found before anything below it is touched.
+    foreach ($c in $chain) {
+        if (Test-ReparsePoint $c) {
+            Stop-Install ("$Label goes through a junction or symbolic link, which is refused: $c`n" +
                 "Pass the real path of the folder instead of a linked one.")
         }
-        if ($Top -and $p -ieq $Top) { return }
-        $p = [System.IO.Path]::GetDirectoryName($p)
     }
 }
 
-Add-Type -TypeDefinition @'
+# Clears only the read-only bit, and only when it is set: a hard-linked file shares its attributes with a file
+# outside the add-on folder.
+function Clear-ReadOnly([string]$Path) {
+    $attrs = [int][System.IO.File]::GetAttributes($Path)
+    $readOnly = [int][System.IO.FileAttributes]::ReadOnly
+    if (($attrs -band $readOnly) -eq 0) { return }
+    # Directory is not a settable attribute, so drop it along with ReadOnly.
+    $keep = $attrs -band (-bnot ($readOnly -bor [int][System.IO.FileAttributes]::Directory))
+    if ($keep -eq 0) { $keep = [int][System.IO.FileAttributes]::Normal }
+    [System.IO.File]::SetAttributes($Path, [System.IO.FileAttributes]$keep)
+}
+
+$PathHelperSource = @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -90,6 +104,17 @@ public static class BisChecklistInstallPath {
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern uint GetLongPathNameW(string shortPath, StringBuilder longPath, uint length);
+
+    // An existing path with 8.3 short names expanded, and nothing else resolved.
+    public static string Long(string path) {
+        StringBuilder sb = new StringBuilder(32768);
+        uint n = GetLongPathNameW(path, sb, (uint)sb.Capacity);
+        if (n == 0 || n >= sb.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot expand " + path);
+        return sb.ToString();
+    }
 
     // The path the file system really uses for an existing file or folder: links, subst drives,
     // 8.3 names and case all resolved.
@@ -166,7 +191,8 @@ function Invoke-Git([string]$RepoRoot, [string[]]$GitArgs) {
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $out = & git -C $RepoRoot @GitArgs 2>$null
+        # Read-only: take no optional locks, and never run a configured fsmonitor hook.
+        $out = & git --no-optional-locks -c core.fsmonitor=false -C $RepoRoot @GitArgs 2>$null
         if ($LASTEXITCODE -ne 0) { return $null }
         # One string, so an empty result stays distinct from a failure ($null).
         return ((@($out) | ForEach-Object { [string]$_ }) -join "`n").Trim()
@@ -179,14 +205,28 @@ function Invoke-Git([string]$RepoRoot, [string[]]$GitArgs) {
 
 function Get-Commit([string]$RepoRoot) {
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return 'unknown (git not found)' }
-    $head = Invoke-Git $RepoRoot @('rev-parse', '--short', 'HEAD')
-    if (-not $head) { return 'unknown (not a git checkout)' }
-    $commit = $head
+    $top = Invoke-Git $RepoRoot @('rev-parse', '--show-toplevel')
+    if (-not $top) { return 'unknown (not a git checkout)' }
+    # A copy of the add-on sitting inside some other repository must not report that repository's commit.
+    $topFinal = $null
+    try { $topFinal = [BisChecklistInstallPath]::Final(($top -replace '/', '\')) } catch { $topFinal = $null }
+    if ($topFinal -ine [BisChecklistInstallPath]::Final($RepoRoot)) {
+        return "unknown (this folder is not the top of a git checkout; git found $top)"
+    }
+    $commit = Invoke-Git $RepoRoot @('rev-parse', '--short', 'HEAD')
+    if (-not $commit) { return 'unknown (no commit yet)' }
     # Everything in the folder is installed, including files git does not track or ignores.
     $dirty = Invoke-Git $RepoRoot @('status', '--porcelain', '--untracked-files=all', '--ignored', '--', $AddonName)
     if ($null -eq $dirty) { return "$commit (could not check for local changes)" }
     if ($dirty) {
         return "$commit (modified: $AddonName has uncommitted, untracked or ignored files, which are installed too)"
+    }
+    # git status does not see edits to files marked assume-unchanged (lower-case tag) or skip-worktree (S).
+    $tags = Invoke-Git $RepoRoot @('ls-files', '-v', '--', $AddonName)
+    if ($null -eq $tags) { return "$commit (could not check for local changes)" }
+    $hidden = @($tags -split "`n" | Where-Object { $_ -cmatch '^([a-z]|S) ' })
+    if ($hidden.Count -gt 0) {
+        return "$commit (maybe modified: $($hidden.Count) files in $AddonName are marked assume-unchanged or skip-worktree, so git cannot show their local edits)"
     }
     return $commit
 }
@@ -210,12 +250,18 @@ try {
 
 # --- Not as administrator -------------------------------------------------------------------------------
 
+# First, before anything is compiled or touched: an elevated run would follow whatever path any program has put
+# in WOW_FOREVER_DIR or in this script. There is deliberately no switch to override this.
 $principal = New-Object System.Security.Principal.WindowsPrincipal([System.Security.Principal.WindowsIdentity]::GetCurrent())
-if ($principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator) -and -not $AllowElevated) {
-    Stop-Install ("Refusing to run as administrator: an elevated run would follow whatever path any program " +
-        "has put in WOW_FOREVER_DIR or in this script. Run it from a normal PowerShell. If the AddOns folder is " +
-        "not writable, see the permission hint in the README.")
+if ($principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Stop-Install ("Refusing to run as administrator. Run it from a normal PowerShell. If the AddOns folder is " +
+        "not writable, see the permission hint in the README. With UAC turned off, or as the built-in " +
+        "Administrator account, every shell is elevated: install by hand instead (see the README).")
 }
+
+$script:phase = 'prepare'
+Add-Type -TypeDefinition $PathHelperSource
+$script:phase = 'check'
 
 # --- Source ---------------------------------------------------------------------------------------------
 
@@ -269,7 +315,12 @@ if ([string]::IsNullOrWhiteSpace($rawWowDir)) {
 if ($rawWowDir -notmatch '^[A-Za-z]:[\\/]') {
     Stop-Install "The game folder from $wowDirFrom must be a full path starting with a drive letter, such as D:\...: $rawWowDir`n$hint"
 }
-if ($rawWowDir.IndexOfAny([char[]]'*?<>|"') -ge 0) {
+if ($rawWowDir.Contains('"')) {
+    Stop-Install ("The game folder from $wowDirFrom contains a double quote: $rawWowDir`n" +
+        "In a Command Prompt, a backslash just before the closing quote (`"...\_forever_\`") escapes the quote and " +
+        "swallows the arguments after it, such as -WhatIf. Remove the trailing backslash and run it again.")
+}
+if ($rawWowDir.IndexOfAny([char[]]'*?<>|') -ge 0) {
     Stop-Install "The game folder from $wowDirFrom contains a character that is not allowed in a path: $rawWowDir"
 }
 $segments = @($rawWowDir.Substring(3) -split '[\\/]' | Where-Object { $_ -ne '' })
@@ -294,24 +345,28 @@ if ($drive.DriveType -eq [System.IO.DriveType]::NoRootDirectory) {
 }
 
 $wow = [System.IO.Path]::GetFullPath($rawWowDir).TrimEnd('\')
-if (-not (Test-Path -LiteralPath $wow -PathType Container)) {
-    Stop-Install "The _forever_ folder does not exist: $wow (from $wowDirFrom).`n$hint"
-}
-
-# --- Target ---------------------------------------------------------------------------------------------
-
 $interfaceDir = Join-Path $wow 'Interface'
 $addonsDir = Join-Path $interfaceDir 'AddOns'
 $target = Join-Path $addonsDir $AddonName
 
-# A junction anywhere from the drive root down would send the mirror, and its deletions, somewhere else.
+# A junction anywhere from the drive root down would send the mirror, and its deletions, somewhere else. Checked
+# before the first Test-Path, which would otherwise follow a link to a network share.
 Assert-NoLink $target '' 'The target path'
+if (-not (Test-Path -LiteralPath $wow -PathType Container)) {
+    Stop-Install "The _forever_ folder does not exist: $wow (from $wowDirFrom).`n$hint"
+}
 if (Test-Path -LiteralPath $target -PathType Leaf) {
     Stop-Install "Target exists but is a file, not a folder: $target"
 }
 
-# Compare the paths the file system really uses, so a subst drive or 8.3 alias cannot hide an overlap.
+# Compare the paths the file system really uses, so a subst drive or 8.3 alias cannot hide an overlap. Apart from
+# 8.3 short names, the game folder must already be its own real path: a subst drive hides links behind it.
 $wowFinal = [BisChecklistInstallPath]::Final($wow)
+$wowLong = [BisChecklistInstallPath]::Long($wow).TrimEnd('\')
+if ($wowFinal.TrimEnd('\') -ine $wowLong) {
+    Stop-Install ("The game folder $wow resolves to $wowFinal (a subst drive or a link?).`n" +
+        "Pass the real path of the folder instead.")
+}
 $targetFinal = $wowFinal.TrimEnd('\') + '\Interface\AddOns\' + $AddonName
 if (Test-Path -LiteralPath $target) {
     $actual = [BisChecklistInstallPath]::Final($target)
@@ -383,9 +438,18 @@ $copied = 0
 $removed = 0
 $dirChanges = 0
 
+# A "No" to one -Confirm prompt must not break the steps after it: those whose folder was kept or not created
+# are skipped and reported, instead of failing.
+function Write-Skip([string]$What, [string]$Why) { Write-Output "  skipped: $What ($Why)" }
+
 foreach ($d in @($interfaceDir, $addonsDir, $target)) {
     if (-not (Test-Path -LiteralPath $d)) {
         Assert-NoLink $d '' 'The target path'
+        $parent = [System.IO.Path]::GetDirectoryName($d)
+        if (-not $whatIf -and -not [System.IO.Directory]::Exists($parent)) {
+            Write-Skip "$d\" 'its parent folder was not created'
+            continue
+        }
         if ($PSCmdlet.ShouldProcess($d, 'Create folder')) {
             [void][System.IO.Directory]::CreateDirectory($d)
             Write-Output "  ${verbCreated}: $d\"
@@ -401,7 +465,7 @@ foreach ($rel in $filesToRemove) {
     $t = Join-Path $target $rel
     Assert-NoLink $t '' 'The target path'
     if ($PSCmdlet.ShouldProcess($t, 'Remove file')) {
-        [System.IO.File]::SetAttributes($t, [System.IO.FileAttributes]::Normal)
+        Clear-ReadOnly $t
         [System.IO.File]::Delete($t)
         Write-Output "  ${verbRemoved}: $rel"
         $removed++
@@ -413,9 +477,13 @@ foreach ($rel in $filesToRemove) {
 foreach ($rel in $dirsToRemove) {
     $t = Join-Path $target $rel
     Assert-NoLink $t '' 'The target path'
+    if (-not $whatIf -and [System.IO.Directory]::GetFileSystemEntries($t).Length -gt 0) {
+        Write-Skip "$rel\" 'not empty, because something in it was kept'
+        continue
+    }
     if ($PSCmdlet.ShouldProcess($t, 'Remove empty folder')) {
-        # A read-only folder cannot be deleted until its attributes are cleared.
-        [System.IO.File]::SetAttributes($t, [System.IO.FileAttributes]::Normal)
+        # A read-only folder cannot be deleted until that bit is cleared.
+        Clear-ReadOnly $t
         [System.IO.Directory]::Delete($t, $false)
         Write-Output "  ${verbRemoved}: $rel\"
         $dirChanges++
@@ -427,6 +495,16 @@ foreach ($rel in $dirsToRemove) {
 foreach ($rel in $dirsToCreate) {
     $t = Join-Path $target $rel
     Assert-NoLink $t '' 'The target path'
+    if (-not $whatIf) {
+        if (-not [System.IO.Directory]::Exists([System.IO.Path]::GetDirectoryName($t))) {
+            Write-Skip "$rel\" 'its parent folder was not created'
+            continue
+        }
+        if ([System.IO.File]::Exists($t)) {
+            Write-Skip "$rel\" 'a file that was kept is in the way'
+            continue
+        }
+    }
     if ($PSCmdlet.ShouldProcess($t, 'Create folder')) {
         [void][System.IO.Directory]::CreateDirectory($t)
         $dirChanges++
@@ -437,15 +515,38 @@ foreach ($rel in $dirsToCreate) {
 foreach ($item in $toCopy) {
     $s = Join-Path $source $item.Rel
     $t = Join-Path $target $item.Rel
+    $folder = [System.IO.Path]::GetDirectoryName($t)
     Assert-NoLink $s $source 'The source path'
     Assert-NoLink $t '' 'The target path'
-    if ($PSCmdlet.ShouldProcess($t, "Copy from $s")) {
-        # Delete, then copy without overwrite: overwriting a hard link would write into the file it shares.
-        if ([System.IO.File]::Exists($t)) {
-            [System.IO.File]::SetAttributes($t, [System.IO.FileAttributes]::Normal)
-            [System.IO.File]::Delete($t)
+    if (-not $whatIf) {
+        if (-not [System.IO.Directory]::Exists($folder)) {
+            Write-Skip $item.Rel 'its folder was not created'
+            continue
         }
-        [System.IO.File]::Copy($s, $t, $false)
+        if ([System.IO.Directory]::Exists($t)) {
+            Write-Skip $item.Rel 'a folder that was kept is in the way'
+            continue
+        }
+    }
+    if ($PSCmdlet.ShouldProcess($t, "Copy from $s")) {
+        # Copy to a new name beside it first, so the installed file stays until its replacement is written.
+        # Then delete and move rather than overwrite: overwriting a hard link would write into the file it shares.
+        $temp = Join-Path $folder ('.bis-install-' + [guid]::NewGuid().ToString('N') + '.tmp')
+        $written = $false
+        try {
+            [System.IO.File]::Copy($s, $temp, $false)
+            $written = $true
+            if ([System.IO.File]::Exists($t)) {
+                Clear-ReadOnly $t
+                [System.IO.File]::Delete($t)
+            }
+            [System.IO.File]::Move($temp, $t)
+        } finally {
+            # Keep the new copy only if it is all that is left of this file.
+            if ([System.IO.File]::Exists($temp) -and (-not $written -or [System.IO.File]::Exists($t))) {
+                [System.IO.File]::Delete($temp)
+            }
+        }
         Write-Output "  $verbCopied ($($item.Kind)): $($item.Rel)"
         $copied++
     } elseif ($whatIf) {
@@ -469,16 +570,22 @@ exit 0
         Stop-Install "Could not check the paths: $detail" 1
     }
     $state = 'Nothing was changed.'
+    if ($script:phase -eq 'prepare') {
+        Stop-Install "Could not compile the path helper (Add-Type; is %TEMP% writable?): $detail`n$state" 2
+    }
     if ($script:phase -eq 'apply') {
         $state = 'The add-on may be partly updated: fix the cause and run the script again.'
     }
     if ($denied) {
+        # The account running this script, not whoever opens the administrator prompt: with a separate admin
+        # account, %USERNAME% there would grant the admin instead.
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
         Stop-Install ("Permission denied: $($denied.Message)`n$state`n" +
             "Hint: folders under Program Files are not writable by normal users. Once, from an administrator Command " +
-            "Prompt, create the add-on folder and give your user write access to it:`n" +
+            "Prompt, create the add-on folder and give this account ($me) write access to it:`n" +
             "  mkdir `"$target`"`n" +
-            "  icacls `"$target`" /grant `"%USERNAME%:(OI)(CI)M`"`n" +
-            "then run this script again from a normal PowerShell. Do not run this script as administrator.") 2
+            "  icacls `"$target`" /grant `"${me}:(OI)(CI)M`"`n" +
+            "then run this script again from a normal PowerShell as $me. Do not run this script as administrator.") 2
     }
     Stop-Install "Install failed: $detail`n$state" 2
 }

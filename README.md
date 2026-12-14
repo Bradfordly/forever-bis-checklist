@@ -38,22 +38,33 @@ files, never starts the game, elevates or downloads anything, and refuses to run
   powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\install.ps1 -WowDir "D:\Games\World of Warcraft\_forever_"
   ```
 
-  The path must start with a drive letter and end in `_forever_`, on a local drive, with no junction or symbolic
-  link anywhere on it. If the folder does not exist the script stops; it does not search for the game.
+  The path must start with a drive letter and end in `_forever_`, on a local drive (not a subst or network
+  drive), with no junction or symbolic link anywhere on it. In a Command Prompt, don't end a quoted path with a
+  backslash (`"...\_forever_\"`): cmd treats `\"` as a literal quote, and the script refuses the result. If the
+  folder does not exist the script stops; it does not search for the game.
 - **Dry run.** Add `-WhatIf` to see what would be copied or removed without changing anything.
 - **Permissions.** Folders under Program Files are not writable by normal users, and the script will not run as
-  administrator. If the write is refused, once, from an administrator Command Prompt, create the add-on folder and
-  give your user write access to it, then run the script again as yourself:
+  administrator (it has no switch to allow that). If the write is refused, the error prints the exact commands
+  for your account. Run them once from an administrator Command Prompt to create the add-on folder and give your
+  normal account write access to it. Then run the script again from a normal shell:
 
   ```bat
   mkdir "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\BisChecklist"
-  icacls "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\BisChecklist" /grant "%USERNAME%:(OI)(CI)M"
+  icacls "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\BisChecklist" /grant "<PC or domain>\<your normal account>:(OI)(CI)M"
   ```
+
+  Grant your normal account, the one `whoami` shows in a normal prompt, not `%USERNAME%` from the administrator
+  prompt. If you elevate with a separate administrator account, `%USERNAME%` there names that account.
+- **Elevated shells.** With UAC turned off, or as the built-in Administrator account, every shell is elevated and
+  the script always refuses: install by hand (below).
+- **OneDrive.** A checkout inside OneDrive may be refused, because cloud files can show up as junctions or links
+  (unverified). Clone it to a normal local folder instead.
 - **Loading the change.** Changed Lua files load on `/reload`; a new file or a TOC change needs a client restart.
 
 Exit codes: 0 installed or nothing to do; 1 refused (bad or missing folder, a link on the path, an incomplete
-source, run as administrator); 2 failed while reading or writing. After a 2 the message says whether anything was
-changed; if the add-on may be partly updated, fix the cause and run the script again.
+source, run as administrator); 2 failed while preparing, reading or writing. After a 2 the message says whether
+anything was changed; if the add-on may be partly updated, fix the cause and run the script again. A file that
+fails to copy is left as it was.
 
 To install by hand instead:
 
