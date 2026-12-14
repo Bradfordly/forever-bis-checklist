@@ -43,3 +43,7 @@ request. To run them locally:
 luarocks --lua-version 5.1 install busted
 busted spec
 ```
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
