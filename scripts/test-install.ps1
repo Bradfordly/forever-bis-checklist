@@ -10,12 +10,21 @@
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\test-install.ps1
+
+.PARAMETER Only
+    Run only the cases whose name matches this wildcard pattern. Used by the suite itself to run one probe
+    case in a child process.
 #>
+param(
+    [string]$Only
+)
+
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $installScript = Join-Path $PSScriptRoot 'install.ps1'
+$selfScript = $MyInvocation.MyCommand.Path
 $addonSource = Join-Path $repoRoot 'BisChecklist'
 $script:failures = 0
 $script:passes = 0
@@ -30,7 +39,7 @@ $gitEnvVars = @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECT
 
 # Runs git in $Dir for test setup, with the variables above cleared for the call, so it can only ever act on the
 # sandbox repository it names.
-function Invoke-TestGit([string]$Dir, [string[]]$GitArgs) {
+function Invoke-TestGit([string]$Dir, [string[]]$GitArgs, [switch]$Check) {
     $saved = @{}
     foreach ($name in $gitEnvVars) {
         $saved[$name] = [System.Environment]::GetEnvironmentVariable($name)
@@ -40,7 +49,12 @@ function Invoke-TestGit([string]$Dir, [string[]]$GitArgs) {
     $ErrorActionPreference = 'Continue'
     try {
         # Output is returned as strings; setup calls discard it with [void] or Out-Null.
-        & git -C $Dir @GitArgs 2>&1 | ForEach-Object { [string]$_ }
+        $out = @(& git -C $Dir @GitArgs 2>&1 | ForEach-Object { [string]$_ })
+        # With -Check a failed git call stops the case, instead of letting it run on a half-made repository.
+        if ($Check -and $LASTEXITCODE -ne 0) {
+            throw "git $($GitArgs -join ' ') failed in ${Dir} (exit $LASTEXITCODE): $($out -join ' ')"
+        }
+        $out
     } finally {
         $ErrorActionPreference = $old
         foreach ($name in $gitEnvVars) { [System.Environment]::SetEnvironmentVariable($name, $saved[$name]) }
@@ -49,9 +63,9 @@ function Invoke-TestGit([string]$Dir, [string[]]$GitArgs) {
 
 # A git checkout with one commit of everything in $Dir.
 function New-TestRepo([string]$Dir) {
-    [void](Invoke-TestGit $Dir @('init', '-q'))
-    [void](Invoke-TestGit $Dir @('add', '-A'))
-    [void](Invoke-TestGit $Dir @('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'test'))
+    [void](Invoke-TestGit $Dir @('init', '-q') -Check)
+    [void](Invoke-TestGit $Dir @('add', '-A') -Check)
+    [void](Invoke-TestGit $Dir @('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'test') -Check)
 }
 
 # --- Sandbox --------------------------------------------------------------------------------------------
@@ -224,9 +238,14 @@ function Assert-Sandboxed($Box, [string]$ScriptPath, [string[]]$Arguments) {
     }
     if ($env:WOW_FOREVER_DIR) { $values += $env:WOW_FOREVER_DIR }
     foreach ($v in $values) {
+        # A double quote is not skipped as "refused as text": on a command line it can end the value early and
+        # turn the rest into other arguments, so the guard cannot tell what the script would see. Refuse it.
+        if ($v.Contains('"')) {
+            throw "refusing to run with a game folder containing a double quote: $v"
+        }
         # Values that are not a full local path ending in _forever_ are refused as text, before the disk.
         # So are paths with a wildcard. A '..' is not refused here: Test-UnderSandbox resolves it.
-        $refusedAsText = ($v -notmatch '^[A-Za-z]:[\\/]') -or ($v -notmatch '_forever_[\\/]*$') -or ($v -match '[*?<>|"]')
+        $refusedAsText = ($v -notmatch '^[A-Za-z]:[\\/]') -or ($v -notmatch '_forever_[\\/]*$') -or ($v -match '[*?<>|]')
         if (-not $refusedAsText -and -not (Test-UnderSandbox $Box $v)) {
             throw "refusing to run with game folder $v outside the sandbox"
         }
@@ -342,6 +361,7 @@ function Assert-NotInstalled($Box) {
 
 # Runs a case in a fresh sandbox and checks that nothing in _forever_ outside the add-on folder changed.
 function Test-Case([string]$Name, [scriptblock]$Body) {
+    if ($Only -and $Name -notlike $Only) { return }
     $box = New-Sandbox
     try {
         $outside = Get-OutsideSnapshot $box
@@ -1224,7 +1244,7 @@ Test-Case 'commit line marks local changes' {
     Assert-Code $r 0
     Assert-Output $r 'Commit: [0-9a-f]{7,}\r?(\n|$)'
     # An edit hidden from git status by skip-worktree is still reported.
-    [void](Invoke-TestGit $box.Repo @('update-index', '--skip-worktree', 'BisChecklist/Data.lua'))
+    [void](Invoke-TestGit $box.Repo @('update-index', '--skip-worktree', 'BisChecklist/Data.lua') -Check)
     Add-Content -LiteralPath (Join-Path $box.Source 'Data.lua') -Value '-- hidden edit'
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
@@ -1250,7 +1270,7 @@ Test-Case 'commit line works from a checkout path with non-ASCII characters' {
 Test-Case 'commit line does not report a surrounding repository' {
     param($box)
     if (-not $gitAvailable) { return 'skip' }
-    [void](Invoke-TestGit $box.Root @('init', '-q'))
+    [void](Invoke-TestGit $box.Root @('init', '-q') -Check)
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
     Assert-Output $r 'Commit: unknown \(this folder is not the top of a git checkout'
@@ -1303,6 +1323,21 @@ Test-Case 'test git setup ignores GIT_DIR and the other git variables' {
     Assert-True ($type -contains 'blob') 'the sandbox commit is missing its objects'
 }
 
+Test-Case 'test git setup stops when a git call fails' {
+    param($box)
+    if (-not $gitAvailable) { return 'skip' }
+    # git -C on a file, not a folder, fails; the case must stop there, not go on with no repository.
+    $notADir = Join-Path $box.Root 'not-a-folder'
+    Set-Content -LiteralPath $notADir -Value 'x'
+    try {
+        New-TestRepo $notADir
+    } catch {
+        Assert-True ($_.Exception.Message -match 'git init -q failed') "unexpected error: $($_.Exception.Message)"
+        return
+    }
+    throw 'New-TestRepo went on after git init failed'
+}
+
 Test-Case 'the run clears WOW_FOREVER_DIR and the git variables, and restores them' {
     param($box)
     $saved = Clear-SandboxedEnv
@@ -1327,6 +1362,38 @@ Test-Case 'the run clears WOW_FOREVER_DIR and the git variables, and restores th
     foreach ($name in $sandboxedVars) {
         Assert-True (-not [System.Environment]::GetEnvironmentVariable($name)) "$name is set during the run"
     }
+}
+
+# Runs in a child copy of the suite (see the next case), and in the normal run, where it passes trivially.
+Test-Case 'probe: the git variables and WOW_FOREVER_DIR are clear during the run' {
+    param($box)
+    foreach ($name in $sandboxedVars) {
+        Assert-True (-not [System.Environment]::GetEnvironmentVariable($name)) "$name is set during the run"
+    }
+}
+
+Test-Case 'the run-wide clear removes git variables and WOW_FOREVER_DIR set by the caller' {
+    param($box)
+    # Never recurse from the child run.
+    if ($Only) { return 'skip' }
+    $saved = Clear-SandboxedEnv
+    $old = $ErrorActionPreference
+    try {
+        # The caller's environment, as a git hook or a configured shell would leave it.
+        $env:WOW_FOREVER_DIR = Join-Path $box.Root 'nowhere\_forever_'
+        Set-GitEnvTo (Join-Path $box.Root 'other-repo')
+        $ErrorActionPreference = 'Continue'
+        $lines = & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $selfScript -Only 'probe: *' 2>&1 |
+            ForEach-Object { [string]$_ }
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $old
+        Restore-SandboxedEnv $saved
+    }
+    $out = @($lines) -join "`n"
+    Assert-True ($code -eq 0) "the child run failed (exit $code):`n$out"
+    Assert-True ($out -match 'PASS  probe: the git variables') "the probe did not pass:`n$out"
+    Assert-True ($out -match '(?m)^1 passed, 0 failed') "the child run did not run exactly the probe:`n$out"
 }
 
 Test-Case 'the commit line ignores GIT_DIR and the other git variables' {
@@ -1472,6 +1539,9 @@ Test-Case 'the sandbox guard itself: apostrophes pass, unknown arguments and dri
         @('-WowDir', 'C:\Program Files (x86)\World of Warcraft\_retail_\..\_forever_'),
         # Starts inside the sandbox, but resolves outside it.
         @('-WowDir', ($root + '\..\..\World of Warcraft\_forever_')),
+        # A double quote, refused rather than skipped: outside the sandbox but not a path the script would see as such.
+        @('-WowDir', 'C:\Program Files (x86)\World of Warcraft\_forever_" -WhatIf'),
+        @('-WowDir', ($odd.Wow + '"')),
         @('-WowDir')
     )
     if ($unused) { $cases += ,@('-WowDir', "${unused}:\Games\_forever_") }
