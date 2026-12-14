@@ -24,7 +24,10 @@ It targets the WoW: Forever client (`## Interface: 16001`). It does not load on 
 
 Statuses: **Equipped**, **In bags**, **In bank**, **Missing**, and **Unknown item** for list entries whose item ID
 isn't known yet. The bank count comes from the game's own item count (`C_Item.GetItemCount` with the bank
-included).
+included). An item listed for two slots, such as one trinket for both trinket slots, needs two copies.
+
+Entries with an unknown or unconfirmed detail show an orange TODO line in the window and in `/bis missing`; hover
+over a row to read the full source and TODO.
 
 ## Out of combat only
 
