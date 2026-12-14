@@ -26,7 +26,7 @@ $isElevated = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]
 $gitAvailable = [bool](Get-Command git -ErrorAction SilentlyContinue)
 
 # Environment variables that point git at another repository whatever -C says.
-$gitEnvVars = @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')
+$gitEnvVars = @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR')
 
 # Runs git in $Dir for test setup, with the variables above cleared for the call, so it can only ever act on the
 # sandbox repository it names.
@@ -225,9 +225,8 @@ function Assert-Sandboxed($Box, [string]$ScriptPath, [string[]]$Arguments) {
     if ($env:WOW_FOREVER_DIR) { $values += $env:WOW_FOREVER_DIR }
     foreach ($v in $values) {
         # Values that are not a full local path ending in _forever_ are refused as text, before the disk.
-        # So are paths with a '.' or '..' segment, or a segment ending in a dot or space.
-        $badSegments = @(($v -split '[\\/]') | Where-Object { $_ -eq '.' -or $_ -eq '..' -or $_ -match '[. ]$' })
-        $refusedAsText = ($v -notmatch '^[A-Za-z]:[\\/]') -or ($v -notmatch '_forever_[\\/]*$') -or ($badSegments.Count -gt 0)
+        # So are paths with a wildcard. A '..' is not refused here: Test-UnderSandbox resolves it.
+        $refusedAsText = ($v -notmatch '^[A-Za-z]:[\\/]') -or ($v -notmatch '_forever_[\\/]*$') -or ($v -match '[*?<>|"]')
         if (-not $refusedAsText -and -not (Test-UnderSandbox $Box $v)) {
             throw "refusing to run with game folder $v outside the sandbox"
         }
@@ -237,8 +236,12 @@ function Assert-Sandboxed($Box, [string]$ScriptPath, [string[]]$Arguments) {
 # Under the sandbox folder, or on a drive letter Find-FreeDrive handed out in this run (a missing drive, or a
 # subst drive mapped into the sandbox).
 function Test-UnderSandbox($Box, [string]$Path) {
-    # A prefix test alone would let <sandbox>\..\elsewhere through.
-    if (($Path -split '[\\/]') -contains '..') { return $false }
+    # Resolved first: a prefix test alone would let <sandbox>\..\elsewhere through.
+    try {
+        $Path = [System.IO.Path]::GetFullPath($Path)
+    } catch {
+        return $false
+    }
     if ($Path.StartsWith($Box.Root + '\', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
     foreach ($d in $script:freeDrives) {
         if ($Path.StartsWith("${d}:\", [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
@@ -364,11 +367,22 @@ function Test-Case([string]$Name, [scriptblock]$Body) {
 # git -C, so from a git hook (or a shell that sets them) the tests' own git commands would land in that real
 # repository.
 $sandboxedVars = @('WOW_FOREVER_DIR') + $gitEnvVars
-$savedEnv = @{}
-foreach ($name in $sandboxedVars) {
-    $savedEnv[$name] = [System.Environment]::GetEnvironmentVariable($name)
-    [System.Environment]::SetEnvironmentVariable($name, $null)
+
+# Clears the variables for the run and returns their old values, for Restore-SandboxedEnv.
+function Clear-SandboxedEnv {
+    $saved = @{}
+    foreach ($name in $sandboxedVars) {
+        $saved[$name] = [System.Environment]::GetEnvironmentVariable($name)
+        [System.Environment]::SetEnvironmentVariable($name, $null)
+    }
+    return $saved
 }
+
+function Restore-SandboxedEnv($Saved) {
+    foreach ($name in $sandboxedVars) { [System.Environment]::SetEnvironmentVariable($name, $Saved[$name]) }
+}
+
+$savedEnv = Clear-SandboxedEnv
 
 try {
 
@@ -1242,31 +1256,97 @@ Test-Case 'commit line does not report a surrounding repository' {
     Assert-Output $r 'Commit: unknown \(this folder is not the top of a git checkout'
 }
 
-Test-Case 'test git setup ignores GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE' {
-    param($box)
-    if (-not $gitAvailable) { return 'skip' }
-    # A throwaway repository the variables point at, as a git hook would set them. GIT_WORK_TREE stays unset,
-    # so a leak would stage the sandbox files into that repository.
-    $other = Join-Path $box.Root 'other-repo'
+# Points every variable in $gitEnvVars at the repository in $Other, as a git hook might.
+function Set-GitEnvTo([string]$Other) {
+    $env:GIT_DIR = Join-Path $Other '.git'
+    $env:GIT_WORK_TREE = $Other
+    $env:GIT_INDEX_FILE = Join-Path $Other '.git\index'
+    $env:GIT_OBJECT_DIRECTORY = Join-Path $Other '.git\objects'
+    $env:GIT_COMMON_DIR = Join-Path $Other '.git'
+    foreach ($name in $gitEnvVars) {
+        if (-not [System.Environment]::GetEnvironmentVariable($name)) { throw "Set-GitEnvTo does not set $name" }
+    }
+}
+
+# A throwaway repository for the git variables to point at, and a snapshot of everything a leak could change in it.
+function New-OtherRepo($Box) {
+    $other = Join-Path $Box.Root 'other-repo'
     [void](New-Item -ItemType Directory -Path $other)
     Set-Content -LiteralPath (Join-Path $other 'keep.txt') -Value 'keep'
     New-TestRepo $other
-    $state = { param($dir) (@(Invoke-TestGit $dir @('rev-parse', 'HEAD')) + @(Invoke-TestGit $dir @('ls-files')) +
-        @(Invoke-TestGit $dir @('status', '--porcelain'))) -join "`n" }
-    $before = & $state $other
-    $saved = @{}
-    foreach ($name in $gitEnvVars) { $saved[$name] = [System.Environment]::GetEnvironmentVariable($name) }
-    $env:GIT_DIR = Join-Path $other '.git'
-    $env:GIT_INDEX_FILE = Join-Path $other '.git\index'
+    return $other
+}
+
+function Get-RepoState([string]$Dir) {
+    return ((@(Invoke-TestGit $Dir @('rev-parse', 'HEAD')) + @(Invoke-TestGit $Dir @('ls-files')) +
+        @(Invoke-TestGit $Dir @('status', '--porcelain')) + @(Invoke-TestGit $Dir @('count-objects', '-v'))) -join "`n")
+}
+
+Test-Case 'test git setup ignores GIT_DIR and the other git variables' {
+    param($box)
+    if (-not $gitAvailable) { return 'skip' }
+    $other = New-OtherRepo $box
+    $before = Get-RepoState $other
+    $saved = Clear-SandboxedEnv
+    Set-GitEnvTo $other
     try {
         New-TestRepo $box.Repo
     } finally {
-        foreach ($name in $gitEnvVars) { [System.Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        Restore-SandboxedEnv $saved
     }
-    Assert-True ((& $state $other) -eq $before) 'the repository named by GIT_DIR was changed'
+    Assert-True ((Get-RepoState $other) -eq $before) 'the repository named by the git variables was changed'
     Assert-True (Test-Path -LiteralPath (Join-Path $box.Repo '.git')) 'the sandbox repository was not created'
     $files = @(Invoke-TestGit $box.Repo @('ls-files'))
     Assert-True ($files -contains 'BisChecklist/Core.lua') 'the sandbox repository has no commit of the add-on'
+    # Its objects are in its own object store, not the other repository's.
+    $type = @(Invoke-TestGit $box.Repo @('cat-file', '-t', 'HEAD:BisChecklist/Core.lua'))
+    Assert-True ($type -contains 'blob') 'the sandbox commit is missing its objects'
+}
+
+Test-Case 'the run clears WOW_FOREVER_DIR and the git variables, and restores them' {
+    param($box)
+    $saved = Clear-SandboxedEnv
+    try {
+        $env:WOW_FOREVER_DIR = Join-Path $box.Root 'nowhere\_forever_'
+        Set-GitEnvTo (Join-Path $box.Root 'other-repo')
+        $values = @{}
+        foreach ($name in $sandboxedVars) { $values[$name] = [System.Environment]::GetEnvironmentVariable($name) }
+        $inner = Clear-SandboxedEnv
+        foreach ($name in $sandboxedVars) {
+            Assert-True (-not [System.Environment]::GetEnvironmentVariable($name)) "$name was not cleared"
+            Assert-True ($inner[$name] -eq $values[$name]) "$name was not saved"
+        }
+        Restore-SandboxedEnv $inner
+        foreach ($name in $sandboxedVars) {
+            Assert-True ([System.Environment]::GetEnvironmentVariable($name) -eq $values[$name]) "$name was not restored"
+        }
+    } finally {
+        Restore-SandboxedEnv $saved
+    }
+    # And the suite itself runs with them cleared.
+    foreach ($name in $sandboxedVars) {
+        Assert-True (-not [System.Environment]::GetEnvironmentVariable($name)) "$name is set during the run"
+    }
+}
+
+Test-Case 'the commit line ignores GIT_DIR and the other git variables' {
+    param($box)
+    if (-not $gitAvailable) { return 'skip' }
+    $other = New-OtherRepo $box
+    New-TestRepo $box.Repo
+    $mine = (@(Invoke-TestGit $box.Repo @('rev-parse', '--short', 'HEAD')))[0]
+    $theirs = (@(Invoke-TestGit $other @('rev-parse', '--short', 'HEAD')))[0]
+    Assert-True ($mine -ne $theirs) 'the two repositories have the same commit'
+    $saved = Clear-SandboxedEnv
+    Set-GitEnvTo $other
+    try {
+        $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    } finally {
+        Restore-SandboxedEnv $saved
+    }
+    Assert-Code $r 0
+    Assert-Output $r ('Commit: ' + [regex]::Escape($mine) + '\r?(\n|$)')
+    Assert-NoOutput $r ([regex]::Escape($theirs))
 }
 
 # --- Failures -------------------------------------------------------------------------------------------
@@ -1388,6 +1468,10 @@ Test-Case 'the sandbox guard itself: apostrophes pass, unknown arguments and dri
         @('-Wow', 'C:\Program Files (x86)\World of Warcraft\_forever_'),
         @('C:\Program Files (x86)\World of Warcraft\_forever_'),
         @('-WowDir', 'C:\Program Files (x86)\World of Warcraft\_forever_'),
+        # Starts like a path the script refuses as text, but resolves to the real install.
+        @('-WowDir', 'C:\Program Files (x86)\World of Warcraft\_retail_\..\_forever_'),
+        # Starts inside the sandbox, but resolves outside it.
+        @('-WowDir', ($root + '\..\..\World of Warcraft\_forever_')),
         @('-WowDir')
     )
     if ($unused) { $cases += ,@('-WowDir', "${unused}:\Games\_forever_") }
@@ -1417,9 +1501,7 @@ Test-Case 'the install script has no switch to allow elevation' {
 }
 
 } finally {
-    foreach ($name in $sandboxedVars) {
-        [System.Environment]::SetEnvironmentVariable($name, $savedEnv[$name])
-    }
+    Restore-SandboxedEnv $savedEnv
 }
 
 Write-Output ''

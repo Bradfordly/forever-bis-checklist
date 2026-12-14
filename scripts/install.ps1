@@ -198,6 +198,14 @@ function Get-Sha256([string]$Path) {
 function Invoke-Git([string]$RepoRoot, [string[]]$GitArgs) {
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
+    # These override -C, so the Commit line could describe another repository (say, from a git hook). Cleared for
+    # this call only, then restored.
+    $gitVars = @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR')
+    $savedVars = @{}
+    foreach ($name in $gitVars) {
+        $savedVars[$name] = [System.Environment]::GetEnvironmentVariable($name)
+        [System.Environment]::SetEnvironmentVariable($name, $null)
+    }
     try {
         # Read-only: take no optional locks, and never run a configured fsmonitor hook.
         $out = & git --no-optional-locks -c core.fsmonitor=false -C $RepoRoot @GitArgs 2>$null
@@ -208,6 +216,7 @@ function Invoke-Git([string]$RepoRoot, [string[]]$GitArgs) {
         return $null
     } finally {
         $ErrorActionPreference = $old
+        foreach ($name in $gitVars) { [System.Environment]::SetEnvironmentVariable($name, $savedVars[$name]) }
     }
 }
 
