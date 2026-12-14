@@ -1,15 +1,22 @@
 -- Loads the whole add-on in a stand-in client with stub frames, and checks the out-of-combat behaviour.
+-- The real Data.lua is loaded, then its list is swapped for a fixture, so filling in the live data
+-- never breaks these specs.
 
 local FILES = { "Core.lua", "Data.lua", "WowApi.lua", "UI.lua" }
 local GLOBALS = {
   "CreateFrame", "UIParent", "UISpecialFrames", "SlashCmdList", "GameTooltip", "SLASH_BISCHECKLIST1",
-  "SLASH_BISCHECKLIST2", "GetInventoryItemID", "C_Item", "InCombatLockdown",
+  "SLASH_BISCHECKLIST2", "GetInventoryItemID", "C_Item", "InCombatLockdown", "TooltipDataProcessor", "Enum",
+}
+
+local FIXTURE = {
+  { slot = "head", name = "Fixture Hood", itemID = 101, source = "Fixture Boss" },
+  { slot = "neck", name = "Fixture Chain", todo = "Fixture todo text" },
 }
 
 local function noop() end
 
 local function newWidget(name)
-  local w = { name = name, scripts = {}, events = {}, shown = true }
+  local w = { name = name, scripts = {}, events = {}, shown = true, lines = {} }
   function w:SetScript(kind, fn) self.scripts[kind] = fn end
   function w:RegisterEvent(event) self.events[event] = true end
   function w:UnregisterAllEvents() self.events = {} end
@@ -26,43 +33,54 @@ local function newWidget(name)
   end
   function w:SetShown(show) if show then self:Show() else self:Hide() end end
   function w:SetText(text) self.text = text end
+  function w:AddLine(text) self.lines[#self.lines + 1] = text end
   w.CreateFontString = function() return newWidget() end
   return setmetatable(w, { __index = function() return noop end })
 end
 
--- Returns the game state the test can change, the add-on table, the printed lines and the frames made.
+-- Returns a table with the game state the test can change (combat, inventoryCalls), the add-on table (ns),
+-- printed lines, every frame made, the item tooltip post-call, and mainFrame() and row(name) finders.
 local function loadAddon()
-  local game = { combat = false, inventoryCalls = 0 }
-  local frames = {}
+  local t = { game = { combat = false, inventoryCalls = 0 }, printed = {}, frames = {}, ns = {} }
+  local game = t.game
   _G.CreateFrame = function(_, name)
     local w = newWidget(name)
-    frames[#frames + 1] = w
+    t.frames[#t.frames + 1] = w
     return w
   end
   _G.UIParent = newWidget("UIParent")
   _G.UISpecialFrames = {}
   _G.SlashCmdList = {}
   _G.GameTooltip = newWidget("GameTooltip")
+  _G.GameTooltip.shown = false
   _G.GetInventoryItemID = function()
     game.inventoryCalls = game.inventoryCalls + 1
     return nil
   end
   _G.C_Item = { GetItemCount = function() return 0 end }
   _G.InCombatLockdown = function() return game.combat end
+  _G.Enum = { TooltipDataType = { Item = 0 } }
+  _G.TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) t.postCall = fn end }
 
-  local ns, printed = {}, {}
   for _, file in ipairs(FILES) do
-    assert(loadfile("BisChecklist/" .. file))("BisChecklist", ns)
+    assert(loadfile("BisChecklist/" .. file))("BisChecklist", t.ns)
+    if file == "Data.lua" then t.ns.Data.list = FIXTURE end
     if file == "WowApi.lua" then
-      ns.Api.Print = function(msg) printed[#printed + 1] = msg end
+      t.ns.Api.Print = function(msg) t.printed[#t.printed + 1] = msg end
     end
   end
-  local function mainFrame()
-    for _, f in ipairs(frames) do
+
+  function t.mainFrame()
+    for _, f in ipairs(t.frames) do
       if rawget(f, "name") == "BisChecklistFrame" then return f end
     end
   end
-  return game, ns, printed, mainFrame, frames
+  function t.row(itemName)
+    for _, f in ipairs(t.frames) do
+      if type(rawget(f, "entry")) == "table" and f.entry.name == itemName then return f end
+    end
+  end
+  return t
 end
 
 local function bis(msg) _G.SlashCmdList.BISCHECKLIST(msg) end
@@ -79,69 +97,123 @@ describe("UI", function()
   end)
 
   it("opens out of combat and listens for combat starting", function()
-    local _, _, _, mainFrame = loadAddon()
+    local t = loadAddon()
     bis("")
-    local frame = mainFrame()
+    local frame = t.mainFrame()
     assert.is_true(frame:IsShown())
     assert.is_true(frame.events.PLAYER_REGEN_DISABLED)
   end)
 
   it("hides at once on PLAYER_REGEN_DISABLED", function()
-    local _, _, _, mainFrame = loadAddon()
+    local t = loadAddon()
     bis("")
-    local frame = mainFrame()
+    local frame = t.mainFrame()
     frame.scripts.OnEvent(frame, "PLAYER_REGEN_DISABLED")
     assert.is_false(frame:IsShown())
   end)
 
-  it("unregisters every event when it hides", function()
-    local _, _, _, mainFrame = loadAddon()
+  it("hides instead of refreshing when any event arrives in combat", function()
+    local t = loadAddon()
     bis("")
-    local frame = mainFrame()
+    local frame = t.mainFrame()
+    t.game.inventoryCalls = 0
+    t.game.combat = true
+    frame.scripts.OnEvent(frame, "BAG_UPDATE_DELAYED")
+    assert.is_false(frame:IsShown())
+    assert.are.equal(0, t.game.inventoryCalls)
+  end)
+
+  it("unregisters every event when it hides", function()
+    local t = loadAddon()
+    bis("")
+    local frame = t.mainFrame()
     frame:Hide()
     assert.are.same({}, frame.events)
   end)
 
   it("refreshes on a bag change out of combat but not in combat", function()
-    local game, ns, _, mainFrame = loadAddon()
+    local t = loadAddon()
     bis("")
-    local frame = mainFrame()
-    game.inventoryCalls = 0
+    local frame = t.mainFrame()
+    t.game.inventoryCalls = 0
     frame.scripts.OnEvent(frame, "BAG_UPDATE_DELAYED")
-    assert.is_true(game.inventoryCalls > 0)
+    assert.is_true(t.game.inventoryCalls > 0)
 
-    game.inventoryCalls = 0
-    game.combat = true
-    ns.Refresh()
-    assert.are.equal(0, game.inventoryCalls)
+    t.game.inventoryCalls = 0
+    t.game.combat = true
+    t.ns.Refresh()
+    assert.are.equal(0, t.game.inventoryCalls)
   end)
 
   it("refuses /bis in combat and builds no frame", function()
-    local game, _, printed, mainFrame = loadAddon()
-    game.combat = true
+    local t = loadAddon()
+    t.game.combat = true
     bis("")
-    assert.is_nil(mainFrame())
-    assert.matches("out of combat only", printed[1])
+    assert.is_nil(t.mainFrame())
+    assert.matches("out of combat only", t.printed[1])
     bis("missing")
-    assert.are.equal(2, #printed)
+    assert.are.equal(2, #t.printed)
   end)
 
   it("prints the TODO line for missing items in /bis missing", function()
-    local _, _, printed = loadAddon()
+    local t = loadAddon()
     bis("missing")
-    local all = table.concat(printed, "\n")
-    assert.matches("Neck: King's Covenant %(source unknown%)\n  |c%x+TODO: Item ID and source unknown", all)
+    local all = table.concat(t.printed, "\n")
+    assert.matches("Neck: Fixture Chain %(source unknown%)\n  |c%x+TODO: Fixture todo text", all)
   end)
 
   it("shows a TODO line in the window for an entry with a todo", function()
-    local _, _, _, _, frames = loadAddon()
+    local t = loadAddon()
     bis("")
-    local neck
-    for _, f in ipairs(frames) do
-      if type(rawget(f, "entry")) == "table" and f.entry.name == "King's Covenant" then neck = f end
-    end
+    local neck = t.row("Fixture Chain")
     assert.is_table(neck)
-    assert.matches("TODO: Item ID and source unknown", neck.todo.text)
+    assert.matches("TODO: Fixture todo text", neck.todo.text)
     assert.are.equal("Source unknown", neck.source.text)
+    assert.are.equal("", t.row("Fixture Hood").todo.text)
+  end)
+
+  describe("row tooltip", function()
+    it("shows the name, source and TODO out of combat", function()
+      local t = loadAddon()
+      bis("")
+      local neck = t.row("Fixture Chain")
+      neck.scripts.OnEnter(neck)
+      assert.is_true(_G.GameTooltip:IsShown())
+      assert.are.same({ "Fixture Chain", "Source unknown", "TODO: Fixture todo text" }, _G.GameTooltip.lines)
+    end)
+
+    it("shows nothing in combat", function()
+      local t = loadAddon()
+      bis("")
+      local neck = t.row("Fixture Chain")
+      t.game.combat = true
+      neck.scripts.OnEnter(neck)
+      assert.is_false(_G.GameTooltip:IsShown())
+      assert.are.same({}, _G.GameTooltip.lines)
+    end)
+  end)
+
+  describe("item tooltip line", function()
+    it("adds the slot for an item on the list", function()
+      local t = loadAddon()
+      local tip = newWidget("ItemTooltip")
+      t.postCall(tip, { id = 101 })
+      assert.are.same({ "Best in slot: Head" }, tip.lines)
+    end)
+
+    it("adds nothing for an item not on the list", function()
+      local t = loadAddon()
+      local tip = newWidget("ItemTooltip")
+      t.postCall(tip, { id = 999 })
+      assert.are.same({}, tip.lines)
+    end)
+
+    it("adds nothing in combat", function()
+      local t = loadAddon()
+      local tip = newWidget("ItemTooltip")
+      t.game.combat = true
+      t.postCall(tip, { id = 101 })
+      assert.are.same({}, tip.lines)
+    end)
   end)
 end)

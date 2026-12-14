@@ -7,7 +7,7 @@ globals = { "SLASH_BISCHECKLIST1", "SLASH_BISCHECKLIST2", "SlashCmdList" }
 -- WoW API the add-on reads.
 read_globals = {
   "C_Item", "CreateFrame", "Enum", "GameTooltip", "GetInventoryItemID", "InCombatLockdown",
-  "geterrorhandler", "issecretvalue", "TooltipDataProcessor", "UIParent", "UISpecialFrames",
+  "debugstack", "geterrorhandler", "issecretvalue", "TooltipDataProcessor", "UIParent", "UISpecialFrames",
 }
 
 files["spec/"] = {
@@ -15,6 +15,6 @@ files["spec/"] = {
   -- The WowApi spec stubs the game functions.
   globals = {
     "C_Item", "Enum", "GetInventoryItemID", "InCombatLockdown", "issecretvalue", "TooltipDataProcessor",
-    "geterrorhandler", "CreateFrame", "UIParent", "UISpecialFrames", "GameTooltip",
+    "debugstack", "geterrorhandler", "CreateFrame", "UIParent", "UISpecialFrames", "GameTooltip",
   },
 }

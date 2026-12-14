@@ -56,8 +56,7 @@ local Data = {
       source = "Arathi Basin reputation (The Defilers, Horde)",
       todo = "Source per MythicSim only; unconfirmed for Forever" },
     { slot = "ranged", name = "Wand of Forgotten Wails", itemID = 278226,
-      source = "Old Gloomlurker, Hyjal Summit",
-      todo = "Equipped check assumes the wand is in inventory slot 18; unverified in game" },
+      source = "Old Gloomlurker, Hyjal Summit" },
   },
 }
 

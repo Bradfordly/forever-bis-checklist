@@ -5,7 +5,7 @@
 local _, ns = ...
 local Core, Data, Api = ns.Core, ns.Data, ns.Api
 
-local ROW_HEIGHT = 36 -- 16 rows: the window is 646 px tall, so it fits a 768 px screen
+local ROW_HEIGHT = 38 -- 16 rows: the window is 678 px tall, so it fits a 768 px screen
 local WIDTH = 660
 local TODO_COLOR = "ffff8040"
 
@@ -81,12 +81,12 @@ local function buildFrame()
     r.status:SetJustifyH("RIGHT")
     -- TODO on its own line, above the source, so it is never cut off by a long source.
     r.todo = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    r.todo:SetPoint("TOPLEFT", 88, -13)
+    r.todo:SetPoint("TOPLEFT", 88, -14)
     r.todo:SetWidth(WIDTH - 112)
     r.todo:SetJustifyH("LEFT")
     r.todo:SetWordWrap(false)
     r.source = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    r.source:SetPoint("TOPLEFT", 88, -24)
+    r.source:SetPoint("TOPLEFT", 88, -26)
     r.source:SetWidth(WIDTH - 112)
     r.source:SetJustifyH("LEFT")
     r.source:SetWordWrap(false)

@@ -4,7 +4,7 @@ local Core = require("Core")
 
 local STUBS = {
   "GetInventoryItemID", "C_Item", "InCombatLockdown", "TooltipDataProcessor", "Enum", "issecretvalue",
-  "geterrorhandler",
+  "geterrorhandler", "debugstack",
 }
 
 -- Loads WowApi.lua the way the game does: with the add-on name and its shared table.
@@ -66,7 +66,7 @@ describe("WowApi", function()
   end)
 
   describe("Snapshot", function()
-    it("asks only the slots in Core.SLOTS and counts worn copies", function()
+    it("asks every equipped slot, 1 to 19, once, and counts worn copies", function()
       local asked = {}
       stubGame({ worn = { [1] = 100, [13] = 7, [14] = 7 } })
       local inner = _G.GetInventoryItemID
@@ -76,7 +76,7 @@ describe("WowApi", function()
       end
       local snap = loadApi().Snapshot({})
       local expected = {}
-      for i, slot in ipairs(Core.SLOTS) do expected[i] = slot.invSlot end
+      for slot = 1, 19 do expected[slot] = slot end
       assert.are.same(expected, asked)
       assert.are.equal(1, snap.equipped[100])
       assert.are.equal(2, snap.equipped[7])
@@ -95,6 +95,13 @@ describe("WowApi", function()
       assert.are.equal(1, snap.equipped[9])
       assert.are.equal(1, snap.bags[9])
       assert.are.equal(1, snap.bank[9])
+    end)
+
+    it("counts a worn item as equipped whichever slot it is in", function()
+      stubGame({ worn = { [17] = 278226 } })
+      local list = { { slot = "ranged", name = "Wand", itemID = 278226, source = "x" } }
+      local rows = Core.Rows(list, loadApi().Snapshot({ 278226 }))
+      assert.are.equal(Core.EQUIPPED, rows[1].status)
     end)
 
     it("one worn ring listed for both ring slots fills ring 1 only", function()
@@ -184,14 +191,34 @@ describe("WowApi", function()
       assert.is_false(called)
     end)
 
-    it("hands callback errors to the error handler instead of raising them", function()
+    it("hands callback errors, with a stack, to the error handler instead of raising them", function()
+      stubGame({})
+      stubTooltips()
+      local reported
+      _G.geterrorhandler = function() return function(err) reported = err end end
+      _G.debugstack = function() return "stub stack" end
+      loadApi().HookItemTooltips(function() error("boom") end)
+      assert.has_no.errors(function() postCall({}, { id = 42 }) end)
+      assert.matches("boom", reported)
+      assert.matches("stub stack", reported)
+    end)
+
+    it("falls back to debug.traceback when the game has no debugstack", function()
       stubGame({})
       stubTooltips()
       local reported
       _G.geterrorhandler = function() return function(err) reported = err end end
       loadApi().HookItemTooltips(function() error("boom") end)
+      postCall({}, { id = 42 })
+      assert.matches("boom\n.*stack traceback", reported)
+    end)
+
+    it("never lets a failing error handler throw into the tooltip", function()
+      stubGame({})
+      stubTooltips()
+      _G.geterrorhandler = function() return function() error("handler broke") end end
+      loadApi().HookItemTooltips(function() error("boom") end)
       assert.has_no.errors(function() postCall({}, { id = 42 }) end)
-      assert.matches("boom", reported)
     end)
   end)
 end)

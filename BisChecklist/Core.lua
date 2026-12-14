@@ -34,7 +34,7 @@ Core.SLOTS = {
   { key = "trinket1", label = "Trinket 1", invSlot = 13 },
   { key = "trinket2", label = "Trinket 2", invSlot = 14 },
   { key = "mainhand", label = "Main hand", invSlot = 16 }, -- a two-handed staff: no off-hand slot
-  { key = "ranged",   label = "Wand",      invSlot = 18 }, -- unverified in game: the wand slot on Forever
+  { key = "ranged",   label = "Wand",      invSlot = 18 }, -- slot 18 unverified in game; the worn scan covers 1-19
 }
 
 local slotIndex = {}

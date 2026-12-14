@@ -38,7 +38,8 @@ Nothing here has run in game yet. These assumptions in particular need checking:
   a number, and (per Blizzard's docs) takes that argument.
 - `C_Item.GetItemCount` includes worn copies, as on modern clients. The add-on subtracts worn copies from the bag
   count; if the game does not include them, an item worn and also carried shows one copy too few.
-- The wand sits in inventory slot 18 (the Wand of Forgotten Wails entry carries a TODO for this).
+- Equipped slots are numbered 1 to 19. The add-on scans all of them for worn copies, so the wand counts as worn
+  whichever slot it sits in; the assumed slot 18 only labels the list.
 - `TooltipDataProcessor` exists on Forever; if not, the add-on runs without tooltip lines.
 - The window layout (`BasicFrameTemplateWithInset`), and the TOC loading on interface 16001.
 
