@@ -11,12 +11,41 @@ unconfirmed source.
 
 ## Install
 
-1. Copy the `BisChecklist` folder into `_forever_/Interface/AddOns/`, so the path is
-   `_forever_/Interface/AddOns/BisChecklist/BisChecklist.toc`. The folder must be named `BisChecklist`. It carries its
-   own copy of the MIT licence.
-2. Restart the game, or `/reload` if it is running.
+From a checkout of this repository, in Windows PowerShell or a command prompt:
 
-It targets the WoW: Forever client (`## Interface: 16001`). It does not load on Classic Era clients.
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+This mirrors `BisChecklist\` into `_forever_\Interface\AddOns\BisChecklist`: it copies new and changed files, removes
+files that are no longer in the repository, and prints the source, the target, the commit installed and every file
+copied or removed. It writes nothing outside that one folder, never touches `WTF\` or game files, and never starts
+the game, elevates or downloads anything.
+
+- **Game folder.** By default the script uses `C:\Program Files (x86)\World of Warcraft\_forever_`. If the game is
+  elsewhere, set `WOW_FOREVER_DIR` to the `_forever_` folder itself (not `World of Warcraft`), or pass `-WowDir`,
+  which takes precedence:
+
+  ```powershell
+  $env:WOW_FOREVER_DIR = 'D:\Games\World of Warcraft\_forever_'
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -WowDir 'D:\Games\World of Warcraft\_forever_'
+  ```
+
+  If the folder does not exist the script stops; it does not search for the game.
+- **Dry run.** Add `-WhatIf` to see what would be copied or removed without changing anything.
+- **Permissions.** Folders under Program Files may need administrator rights. If the write is refused the script
+  stops with the error (exit code 2); run it from an elevated PowerShell, or give your user write access to
+  `Interface\AddOns` once.
+- **Loading the change.** Changed Lua files load on `/reload`; a new file or a TOC change needs a client restart.
+
+Exit codes: 0 installed or already up to date, 1 refused (folder missing, bad path, no TOC), 2 the write failed.
+
+To install by hand instead, copy the `BisChecklist` folder into `_forever_/Interface/AddOns/`, so the path is
+`_forever_/Interface/AddOns/BisChecklist/BisChecklist.toc`. The folder must be named `BisChecklist`. It carries its
+own copy of the MIT licence.
+
+It targets the WoW: Forever client (`## Interface: 16001`); the script warns if the TOC does not list it. It does not
+load on Classic Era clients.
 
 ## Use
 
@@ -65,6 +94,13 @@ luarocks --lua-version 5.1 install busted 2.3.0-1
 luarocks --lua-version 5.1 install luacheck 1.2.0-1
 luacheck BisChecklist spec
 busted spec
+```
+
+The install script's tests are a plain Windows PowerShell 5.1 script (no Pester needed) that runs it against fake
+`_forever_` folders in `%TEMP%`; CI runs them on `windows-latest`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-install.ps1
 ```
 
 ## Licence
