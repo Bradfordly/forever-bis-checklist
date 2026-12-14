@@ -39,7 +39,17 @@ describe("BisChecklist.toc", function()
     assert.are.same(rest, checked)
     for _, file in ipairs(rest) do
       local text = assert(io.open(DIR .. file, "r")):read("*a")
-      assert.is_truthy(text:find('ns.loaded["' .. file .. '"] = true', 1, true), file)
+      local mark = 'ns.loaded["' .. file .. '"] = true'
+      local at = text:find(mark, 1, true)
+      assert.is_truthy(at, file)
+      -- Last: after the mark's line comes only the end of its block and the module's return, so the file cannot
+      -- fail after marking itself loaded.
+      local after = text:sub(at + #mark):gsub("^[^\n]*", "", 1)
+      for line in after:gmatch("[^\n]+") do
+        line = line:gsub("\r$", ""):match("^%s*(.-)%s*$")
+        assert.is_truthy(line == "" or line == "end" or line:match("^return [%w_]+$"),
+          file .. " has code after its loaded mark: " .. line)
+      end
     end
   end)
 

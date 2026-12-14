@@ -133,11 +133,13 @@ describe("WowApi", function()
         if id == 6 then error("bad item", 0) end
         return inner(id, includeBank)
       end
+      _G.debugstack = function() return "stub stack" end
       local snap = loadApi().Snapshot({ 6, 5 })
       assert.are.equal(1, snap.bags[5])
       assert.is_nil(snap.bags[6])
       assert.is_nil(snap.bank[6])
-      assert.are.equal("bad item", snap.failed[6])
+      assert.matches("^bad item\n", snap.failed[6])
+      assert.matches("stub stack", snap.failed[6])
       assert.is_nil(snap.failed[5])
     end)
 
@@ -381,7 +383,7 @@ describe("WowApi", function()
       assert.is_false(Api.Guard("testing", function() error("boom") end))
       assert.matches("error while testing: .*boom", printed[1])
       assert.is_nil(printed[1]:find("stub stack", 1, true))
-      assert.matches("boom", reported)
+      assert.matches("^BiS Checklist: error while testing: .*boom", reported)
       assert.matches("stub stack", reported)
     end)
 

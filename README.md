@@ -76,7 +76,8 @@ To install by hand instead:
 1. Copy the `BisChecklist` folder into `_forever_/Interface/AddOns/`, so the path is
    `_forever_/Interface/AddOns/BisChecklist/BisChecklist.toc`. The folder must be named `BisChecklist`. It carries its
    own copy of the MIT licence.
-2. Restart the game, or `/reload` if it is running.
+2. Restart the game client. `/reload` is not enough for a new install, or for an update that adds a file: the game
+   only finds new files when it starts. It is enough when an update only changes files that were already there.
 
 It targets the WoW: Forever client (`## Interface: 16001`); the script warns if the TOC does not list it. It does not
 load on Classic Era clients.
@@ -99,8 +100,8 @@ over a row to read the full source, the TODO and the item ID.
 
 Item names in the window come from the game once it has loaded the item, in the item's quality colour; until then
 the row shows the list's own name. If the game's name differs from the list's, the list's follows in grey. The
-window (and `/bis check`) asks the game to load every listed item. An item ID the game turns down shows as **Not in
-game**; an item whose count the game could not give shows as **Can't check**, not Missing.
+window, `/bis check` and `/bis missing` ask the game to load every listed item. An item ID the game turns down
+shows as **Not in game**; an item whose count the game could not give shows as **Can't check**, not Missing.
 
 The game hides Lua errors unless the `scriptErrors` setting is on. So errors in the add-on's own work (opening,
 filling and updating the window, the row and item tooltips, and the slash commands) are also printed in chat as
@@ -130,9 +131,15 @@ Beyond that, nothing here has been checked in game. These assumptions in particu
 
 ## Out of combat only
 
-`/bis` refuses to open in combat. While the window is open it listens for the start of combat
-(`PLAYER_REGEN_DISABLED`) and closes at once; it listens to no other combat events and stops listening when it
-closes. Nothing refreshes, and no tooltip lines are added, in combat.
+`/bis` refuses to open in combat, and the window closes again if anything else shows it in combat (bringing the
+interface back with Alt+Z, say). While the window is open it listens for the start of combat
+(`PLAYER_REGEN_DISABLED`) and closes at once; it listens to no other combat events, and the window stops listening
+to all of its events when it closes. Nothing refreshes, and no tooltip lines are added, in combat.
+
+One listener stays for the rest of the session once started: the first `/bis`, `/bis check` or `/bis missing` starts
+it, and it hears the game's item load results (`ITEM_DATA_LOAD_RESULT` and `GET_ITEM_INFO_RECEIVED`) whether the
+window is open or not. It only notes which listed item IDs the server turned down, so `/bis check` and `/bis
+missing` can say so with the window closed; it does nothing else, in or out of combat.
 
 ## Development
 
@@ -157,10 +164,12 @@ The install script's tests are a plain Windows PowerShell 5.1 script (no Pester 
 powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\test-install.ps1
 ```
 
+CI also scans the whole git history for secrets with [gitleaks](https://github.com/gitleaks/gitleaks), including what
+merge commits themselves add (gitleaks skips that by default), and lints the workflow files with
+[actionlint](https://github.com/rhysd/actionlint). Everything CI downloads is pinned by version and SHA-256: Lua,
+LuaRocks, every rock (dependencies included), gitleaks and actionlint; the GitHub actions are pinned by commit SHA.
+Dependabot proposes updates to the actions; `.github/dependabot.yml` says how to update the rest by hand.
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
-
-CI also scans the whole git history for secrets with [gitleaks](https://github.com/gitleaks/gitleaks) and lints the
-workflow files with [actionlint](https://github.com/rhysd/actionlint). Both, and every Lua rock CI installs, are
-pinned to exact versions (the two binaries by checksum too).

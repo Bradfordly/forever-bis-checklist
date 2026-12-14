@@ -131,30 +131,6 @@ function Core.Rows(list, snapshot)
   return rows
 end
 
--- Rows the player does not own: missing items and entries whose item is unknown.
-function Core.Missing(list, snapshot)
-  local out = {}
-  for _, row in ipairs(Core.Rows(list, snapshot)) do
-    if not Core.IsOwned(row.status) then out[#out + 1] = row end
-  end
-  return out
-end
-
-function Core.Summary(list, snapshot)
-  local sum = { total = 0, owned = 0, missing = 0, unknown = 0 }
-  for _, row in ipairs(Core.Rows(list, snapshot)) do
-    sum.total = sum.total + 1
-    if Core.IsOwned(row.status) then
-      sum.owned = sum.owned + 1
-    elseif row.status == Core.UNKNOWN then
-      sum.unknown = sum.unknown + 1
-    else
-      sum.missing = sum.missing + 1
-    end
-  end
-  return sum
-end
-
 -- Known item IDs, each once.
 function Core.ItemIDs(list)
   local seen, ids = {}, {}

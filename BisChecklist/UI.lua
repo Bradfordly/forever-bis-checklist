@@ -64,33 +64,50 @@ end
 
 -- --- Item loads -------------------------------------------------------------------------------------------
 -- Item IDs the server turned down (ITEM_DATA_LOAD_RESULT with false). Recorded by a listener of its own that
--- starts with the first load request and stays for the session, so /bis check knows the answer with the window
--- closed. It only records; the window redraws on its own events.
+-- starts with the first load request and stays for the rest of the session, so /bis check knows the answer with
+-- the window closed. It only records; the window redraws on its own events.
 local notInGame = {}
 
--- Records one load result for an item on the list. Returns false for any other item.
-local function recordLoad(itemID, success)
-  if type(itemID) ~= "number" or not itemIndex[itemID] then return false end
-  if success == false then notInGame[itemID] = true else notInGame[itemID] = nil end
+local function listed(itemID)
+  return type(itemID) == "number" and itemIndex[itemID] ~= nil
+end
+
+-- Records one load event for an item on the list: ITEM_DATA_LOAD_RESULT with false marks the ID not in game, and
+-- any load that did not fail (either event) clears the mark. Returns false for any other item.
+local function recordLoad(event, itemID, success)
+  if not listed(itemID) then return false end
+  if success ~= false then
+    notInGame[itemID] = nil
+  elseif event == "ITEM_DATA_LOAD_RESULT" then
+    notInGame[itemID] = true
+  end
   return true
 end
 
-local loadWatcher
-local function watchLoads()
-  if loadWatcher then return end
-  local f = CreateFrame("Frame")
-  f:SetScript("OnEvent", function(_, _, itemID, success)
-    Api.GuardOnce("recording an item load", recordLoad, itemID, success)
-  end)
-  f:RegisterEvent("ITEM_DATA_LOAD_RESULT")
-  loadWatcher = f
+local function onLoadEvent(_, event, itemID, success)
+  if listed(itemID) then Api.GuardOnce("recording an item load", recordLoad, event, itemID, success) end
 end
 
--- Asks the game to load every listed item it has not loaded, except IDs it has already turned down.
+-- One frame for the session, kept even when registering fails, so a later try registers it instead of making
+-- another.
+local loadWatcher, watching
+local function watchLoads()
+  if watching then return end
+  if not loadWatcher then
+    loadWatcher = CreateFrame("Frame")
+    loadWatcher:SetScript("OnEvent", onLoadEvent)
+  end
+  loadWatcher:RegisterEvent("ITEM_DATA_LOAD_RESULT")
+  loadWatcher:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+  watching = true
+end
+
+-- Asks the game to load every listed item it has not loaded, except IDs it has already turned down. Each request
+-- is guarded on its own, so one that fails does not stop the rest.
 local function requestItems()
-  watchLoads()
+  guard("watching item loads", watchLoads)
   for _, id in ipairs(itemIDs) do
-    if not notInGame[id] then Api.RequestItem(id) end
+    if not notInGame[id] then guard("loading item " .. id, Api.RequestItem, id) end
   end
 end
 
@@ -140,11 +157,20 @@ local function summaryText(rows)
   return text
 end
 
+-- The game's name and quality for an item, or nil: not loaded yet, turned down (not asked for), or the call
+-- failed. A failure is reported and guarded per item, so it cannot stop the items after it.
+local function gameName(id)
+  if notInGame[id] then return nil end
+  local name, quality
+  guard("reading the name of item " .. id, function() name, quality = Api.ItemName(id) end)
+  return name, quality
+end
+
 -- The item's name as the game has it, in its quality colour, or the list's name until the game has loaded it.
 -- When the game's name differs from the list's, the list's follows in grey: one of the two is wrong.
 local function displayName(e)
   if type(e.itemID) ~= "number" then return e.name end
-  local name, quality = Api.ItemName(e.itemID)
+  local name, quality = gameName(e.itemID)
   if not name then return e.name end
   local color = quality and QUALITY_COLOR[quality]
   local text = Api.Escape(name)
@@ -179,14 +205,18 @@ local function hideRowTooltip()
   GameTooltip:Hide()
 end
 
--- A dark background and the standard close button, for a frame made without the template.
+-- A dark background and the standard close button, for a frame made without the template. Both are optional:
+-- if the client refuses either, the window still opens (Escape and /bis close it), and nothing here raises, so
+-- the window's frame is never made twice.
 local function decorate(f)
-  local bg = f:CreateTexture(nil, "BACKGROUND")
-  bg:SetPoint("TOPLEFT")
-  bg:SetPoint("BOTTOMRIGHT")
-  bg:SetColorTexture(0, 0, 0, 0.85)
-  local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-  close:SetPoint("TOPRIGHT")
+  pcall(function()
+    local bg = f:CreateTexture(nil, "BACKGROUND")
+    bg:SetPoint("TOPLEFT")
+    bg:SetPoint("BOTTOMRIGHT")
+    bg:SetColorTexture(0, 0, 0, 0.85)
+  end)
+  local ok, close = pcall(CreateFrame, "Button", nil, f, "UIPanelCloseButton")
+  if ok and close then pcall(close.SetPoint, close, "TOPRIGHT") end
 end
 
 -- The window's frame, hidden. The template gives it a border, a title bar and a close button (its CloseButton). If
@@ -210,6 +240,11 @@ local function buildRow(f, i, parts)
     r:EnableMouse(true)
     r:SetScript("OnEnter", function(self) Api.GuardOnce("showing a row tooltip", showRowTooltip, self) end)
     r:SetScript("OnLeave", function() Api.GuardOnce("hiding a row tooltip", hideRowTooltip) end)
+    -- The row takes the mouse (for its tooltip), so it passes drags on to the window: the window moves from
+    -- anywhere on it, not only from the title and the margins.
+    r:RegisterForDrag("LeftButton")
+    r:SetScript("OnDragStart", function() Api.GuardOnce("moving the window", f.StartMoving, f) end)
+    r:SetScript("OnDragStop", function() Api.GuardOnce("moving the window", f.StopMovingOrSizing, f) end)
     parts.frame = r
   end
   local r = parts.frame
@@ -228,6 +263,7 @@ local function buildRow(f, i, parts)
     fs:SetPoint("TOPLEFT", 88, -2)
     fs:SetWidth(430)
     fs:SetJustifyH("LEFT")
+    fs:SetWordWrap(false) -- a long name with "(list: ...)" must not run into the TODO line below
   end)
   text("status", "GameFontHighlightSmall", function(fs)
     fs:SetPoint("TOPRIGHT", -4, -2)
@@ -265,13 +301,17 @@ end
 local refreshPending = false
 local function scheduleRefresh()
   if refreshPending then return end
-  refreshPending = true
+  local ran = false
   Api.After(REFRESH_DELAY, function()
+    ran = true
     refreshPending = false
     Api.GuardOnce("filling in the window", function()
       if frame and frame:IsShown() then ns.Refresh() end
     end)
   end)
+  -- Set only once the timer is running (After raised nothing) and has not already run (no C_Timer): a timer that
+  -- failed to start must not block every later refresh.
+  if not ran then refreshPending = true end
 end
 
 local function onEvent(self, event, itemID, success)
@@ -279,12 +319,9 @@ local function onEvent(self, event, itemID, success)
     self:Hide()
     return
   end
-  if event == "ITEM_DATA_LOAD_RESULT" then
-    if recordLoad(itemID, success) then scheduleRefresh() end
-    return
-  end
-  if event == "GET_ITEM_INFO_RECEIVED" then
-    if type(itemID) == "number" and itemIndex[itemID] then scheduleRefresh() end
+  if event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
+    -- Recorded here too, not only by the load watcher, so the refresh sees it whichever frame hears it first.
+    if recordLoad(event, itemID, success) then scheduleRefresh() end
     return
   end
   ns.Refresh()
@@ -333,6 +370,11 @@ local function buildFrame()
       Api.GuardOnce("updating the window", onEvent, self, ...)
     end)
     f:SetScript("OnShow", function(self)
+      -- Shown in combat by something other than /bis (Alt+Z bringing the interface back, say): it closes again.
+      if Api.InCombat() then
+        self:Hide()
+        return
+      end
       guard("opening the window", function()
         for _, event in ipairs(WINDOW_EVENTS) do self:RegisterEvent(event) end
       end)
@@ -370,6 +412,8 @@ end
 -- --- Slash commands ---------------------------------------------------------------------------------------
 
 local function printMissing()
+  -- Starts the load watcher too, so an ID the game turns down shows up in the next /bis missing or /bis check.
+  requestItems()
   local any = false
   for _, row in ipairs(currentRows(readSnapshot())) do
     if not Core.IsOwned(row.status) then
@@ -400,7 +444,7 @@ local function printCheck()
     elseif notInGame[id] then
       said = "item " .. id .. ": the game does not know this ID"
     else
-      local name = Api.ItemName(id)
+      local name = gameName(id)
       if not name then
         said = "item " .. id .. ": not loaded yet, try again in a moment"
       elseif name == e.name then

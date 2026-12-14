@@ -74,9 +74,10 @@ function Api.Report(what, err, once)
     end
   end
   if show then pcall(Api.Print, msg) end
+  -- What failed goes with it (for a count, the item ID), since the stack alone does not say.
   pcall(function()
     local handler = geterrorhandler and geterrorhandler()
-    if handler then handler(text) end
+    if handler then handler("BiS Checklist: error while " .. what .. ": " .. text) end
   end)
 end
 
@@ -107,7 +108,8 @@ local FIRST_EQUIPPED_SLOT, LAST_EQUIPPED_SLOT = 1, 19
 
 -- Builds the snapshot Core reads: copies worn, and copies in bags and in the bank, with no overlap.
 -- An item whose count the game cannot give (GetItemCount raised an error for it) is left out of bags and bank
--- and listed in snap.failed[id] with the error, so one bad ID does not stop the others from being counted.
+-- and listed in snap.failed[id] with the error and its stack, so one bad ID does not stop the others from being
+-- counted.
 function Api.Snapshot(itemIDs)
   local snap = { equipped = {}, bags = {}, bank = {}, failed = {} }
   for invSlot = FIRST_EQUIPPED_SLOT, LAST_EQUIPPED_SLOT do
@@ -117,12 +119,12 @@ function Api.Snapshot(itemIDs)
   for _, id in ipairs(itemIDs) do
     -- Unverified in game: GetItemCount is assumed to include worn copies, as on modern clients,
     -- so they are taken off the bag count. Both counts include them, so the bank is the difference.
-    local ok, err = pcall(function()
+    local ok, err = xpcall(function()
       local carried = C_Item.GetItemCount(id, false) or 0
       local withBank = C_Item.GetItemCount(id, true) or 0
       snap.bags[id] = math.max(carried - (snap.equipped[id] or 0), 0)
       snap.bank[id] = math.max(withBank - carried, 0)
-    end)
+    end, withStack)
     if not ok then
       snap.bags[id], snap.bank[id] = nil, nil
       snap.failed[id] = err

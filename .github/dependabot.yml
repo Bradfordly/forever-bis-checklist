@@ -1,6 +1,13 @@
 version: 2
 updates:
+  # The actions in the workflows, pinned by commit SHA: Dependabot proposes the new SHA and its version comment.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+# Dependabot has no ecosystem for the rest, so these are updated by hand in .github/workflows/test.yml, changing the
+# version and the SHA-256 together:
+# - gitleaks and actionlint: take the hash from the checksums file published with the GitHub release.
+# - Lua, LuaRocks and the rocks (busted, luacheck and their dependencies): lua.org lists Lua's hashes on its download
+#   page; LuaRocks and luarocks.org publish none, so download the new file, record its SHA-256, and check that a
+#   second download (from another network if you can) gives the same hash.
