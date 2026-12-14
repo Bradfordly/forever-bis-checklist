@@ -727,6 +727,24 @@ describe("UI", function()
       assert.matches("item 101: the game does not know this ID", t.printed[1])
     end)
 
+    -- Both frames hear every load result, and the watcher may hear it first.
+    it("redraws once when the load watcher hears a false result before the window does", function()
+      local t = loadAddon()
+      local queued = {}
+      _G.C_Timer = { After = function(_, fn) queued[#queued + 1] = fn end }
+      bis("")
+      local watcher = t.loadWatcher()
+      watcher.scripts.OnEvent(watcher, "ITEM_DATA_LOAD_RESULT", 101, false)
+      t.send("ITEM_DATA_LOAD_RESULT", 101, false)
+      assert.are.equal(1, #queued)
+      queued[1]()
+      assert.matches("Not in game", t.row("Fixture Hood").status.text)
+      assert.matches("Not in game 1", t.header())
+      watcher.scripts.OnEvent(watcher, "ITEM_DATA_LOAD_RESULT", 101, false)
+      t.send("ITEM_DATA_LOAD_RESULT", 101, false)
+      assert.are.equal(1, #queued)
+    end)
+
     it("does not redraw for failed or nil results that change nothing", function()
       local t = loadAddon()
       local queued = {}

@@ -3,7 +3,6 @@
 --
 -- A snapshot describes what the player has:
 --   { equipped = { [itemID] = count }, bags = { [itemID] = count }, bank = { [itemID] = count } }
--- (true in equipped counts as one copy.)
 -- WowApi.lua builds one in game; tests build them by hand. Snapshot counts never overlap:
 -- a worn copy is in equipped only, not also in bags.
 

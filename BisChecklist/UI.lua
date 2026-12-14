@@ -77,6 +77,11 @@ end
 -- GET_ITEM_INFO_RECEIVED, or nil, which it is said to send for an item that does not exist) changes nothing.
 -- Returns true when the window should redraw: the load succeeded or the mark changed. So a stream of failed or nil
 -- results cannot keep the window redrawing, and items not on the list never do.
+-- True once a mark was added and the window has not redrawn since. The load watcher and the window both hear each
+-- result, in either order: when the watcher hears a false one first, the window's own recordLoad sees no change, and
+-- this is what still makes it redraw.
+local stale = false
+
 local function recordLoad(event, itemID, success)
   if not listed(itemID) then return false end
   if success == true then
@@ -85,6 +90,7 @@ local function recordLoad(event, itemID, success)
   end
   if success == false and event == "ITEM_DATA_LOAD_RESULT" and not notInGame[itemID] then
     notInGame[itemID] = true
+    stale = true
     return true
   end
   return false
@@ -332,7 +338,7 @@ local function onEvent(self, event, itemID, success)
   end
   if event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
     -- Recorded here too, not only by the load watcher, so the refresh sees it whichever frame hears it first.
-    if recordLoad(event, itemID, success) then scheduleRefresh() end
+    if recordLoad(event, itemID, success) or stale then scheduleRefresh() end
     return
   end
   ns.Refresh()
@@ -407,6 +413,7 @@ end
 
 function ns.Refresh()
   if not frame or Api.InCombat() then return end
+  stale = false
   -- Cleared first, so a refresh that fails part way does not leave the last one's numbers.
   header:SetText("")
   -- The parts that need no game data first, so they show even if a game call below fails.
