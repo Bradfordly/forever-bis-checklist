@@ -39,9 +39,10 @@ files, never starts the game, elevates or downloads anything, and refuses to run
   ```
 
   The path must start with a drive letter and end in `_forever_`, on a local drive (not a subst or network
-  drive), with no junction or symbolic link anywhere on it. In a Command Prompt, don't end a quoted path with a
-  backslash (`"...\_forever_\"`): cmd treats `\"` as a literal quote, and the script refuses the result. If the
-  folder does not exist the script stops; it does not search for the game.
+  drive), with no junction or symbolic link anywhere on it. Don't end a quoted path with a backslash
+  (`"...\_forever_\"`), in a Command Prompt or in Windows PowerShell 5.1 when the path has spaces: `\"` is passed
+  on as a literal quote, the arguments after it (such as `-WhatIf`) are swallowed, and the script refuses the
+  result. If the folder does not exist the script stops; it does not search for the game.
 - **Dry run.** Add `-WhatIf` to see what would be copied or removed without changing anything.
 - **Permissions.** Folders under Program Files are not writable by normal users, and the script will not run as
   administrator (it has no switch to allow that). If the write is refused, the error prints the exact commands
@@ -63,8 +64,10 @@ files, never starts the game, elevates or downloads anything, and refuses to run
 
 Exit codes: 0 installed or nothing to do; 1 refused (bad or missing folder, a link on the path, an incomplete
 source, run as administrator); 2 failed while preparing, reading or writing. After a 2 the message says whether
-anything was changed; if the add-on may be partly updated, fix the cause and run the script again. A file that
-fails to copy is left as it was.
+anything was changed; if the add-on may be partly updated, fix the cause and run the script again. A changed file
+is first copied to a temporary name beside it, so a failed copy leaves the installed file as it was. If the
+final rename fails after the old file was deleted, the new copy stays under its temporary name, and the next run
+installs the file again and removes the leftover.
 
 To install by hand instead:
 

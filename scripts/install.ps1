@@ -87,7 +87,8 @@ function Clear-ReadOnly([string]$Path) {
     # Directory is not a settable attribute, so drop it along with ReadOnly.
     $keep = $attrs -band (-bnot ($readOnly -bor [int][System.IO.FileAttributes]::Directory))
     if ($keep -eq 0) { $keep = [int][System.IO.FileAttributes]::Normal }
-    [System.IO.File]::SetAttributes($Path, [System.IO.FileAttributes]$keep)
+    # ToObject, not a cast: bits the enum does not name (OneDrive's pinned, 0x80000) would make a cast fail.
+    [System.IO.File]::SetAttributes($Path, [System.Enum]::ToObject([System.IO.FileAttributes], $keep))
 }
 
 $PathHelperSource = @'
@@ -205,13 +206,13 @@ function Invoke-Git([string]$RepoRoot, [string[]]$GitArgs) {
 
 function Get-Commit([string]$RepoRoot) {
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return 'unknown (git not found)' }
-    $top = Invoke-Git $RepoRoot @('rev-parse', '--show-toplevel')
-    if (-not $top) { return 'unknown (not a git checkout)' }
-    # A copy of the add-on sitting inside some other repository must not report that repository's commit.
-    $topFinal = $null
-    try { $topFinal = [BisChecklistInstallPath]::Final(($top -replace '/', '\')) } catch { $topFinal = $null }
-    if ($topFinal -ine [BisChecklistInstallPath]::Final($RepoRoot)) {
-        return "unknown (this folder is not the top of a git checkout; git found $top)"
+    # A copy of the add-on sitting inside some other repository must not report that repository's commit. The
+    # prefix is empty only at the top of a checkout; comparing paths instead breaks on non-ASCII names, which
+    # PowerShell 5.1 misreads in git's UTF-8 output.
+    $prefix = Invoke-Git $RepoRoot @('rev-parse', '--show-prefix')
+    if ($null -eq $prefix) { return 'unknown (not a git checkout)' }
+    if ($prefix) {
+        return 'unknown (this folder is not the top of a git checkout, but inside another repository)'
     }
     $commit = Invoke-Git $RepoRoot @('rev-parse', '--short', 'HEAD')
     if (-not $commit) { return 'unknown (no commit yet)' }
@@ -317,7 +318,7 @@ if ($rawWowDir -notmatch '^[A-Za-z]:[\\/]') {
 }
 if ($rawWowDir.Contains('"')) {
     Stop-Install ("The game folder from $wowDirFrom contains a double quote: $rawWowDir`n" +
-        "In a Command Prompt, a backslash just before the closing quote (`"...\_forever_\`") escapes the quote and " +
+        "In a Command Prompt, or in Windows PowerShell 5.1 with a path that has spaces, a backslash just before the closing quote (`"...\_forever_\`") escapes the quote and " +
         "swallows the arguments after it, such as -WhatIf. Remove the trailing backslash and run it again.")
 }
 if ($rawWowDir.IndexOfAny([char[]]'*?<>|') -ge 0) {
@@ -344,7 +345,9 @@ if ($drive.DriveType -eq [System.IO.DriveType]::NoRootDirectory) {
     Stop-Install "The drive of the game folder from $wowDirFrom does not exist: $rawWowDir`n$hint"
 }
 
-$wow = [System.IO.Path]::GetFullPath($rawWowDir).TrimEnd('\')
+# Built from the checked text, not with GetFullPath: that expands 8.3 short names by reading the disk, through any
+# link on the way, before the link check below.
+$wow = $rawWowDir.Substring(0, 2).ToUpperInvariant() + '\' + ($segments -join '\')
 $interfaceDir = Join-Path $wow 'Interface'
 $addonsDir = Join-Path $interfaceDir 'AddOns'
 $target = Join-Path $addonsDir $AddonName
@@ -355,8 +358,10 @@ Assert-NoLink $target '' 'The target path'
 if (-not (Test-Path -LiteralPath $wow -PathType Container)) {
     Stop-Install "The _forever_ folder does not exist: $wow (from $wowDirFrom).`n$hint"
 }
-if (Test-Path -LiteralPath $target -PathType Leaf) {
-    Stop-Install "Target exists but is a file, not a folder: $target"
+foreach ($p in @($interfaceDir, $addonsDir, $target)) {
+    if (Test-Path -LiteralPath $p -PathType Leaf) {
+        Stop-Install "$p exists but is a file, not a folder."
+    }
 }
 
 # Compare the paths the file system really uses, so a subst drive or 8.3 alias cannot hide an overlap. Apart from
@@ -438,33 +443,38 @@ $copied = 0
 $removed = 0
 $dirChanges = 0
 
-# A "No" to one -Confirm prompt must not break the steps after it: those whose folder was kept or not created
-# are skipped and reported, instead of failing.
+# A "No" to one -Confirm prompt must not break the steps after it: once a prompt has been declined, steps whose
+# folder was kept or not created are skipped and reported. Without a decline the same state is an error, so it
+# still fails instead of being skipped.
+$declined = $false
 function Write-Skip([string]$What, [string]$Why) { Write-Output "  skipped: $What ($Why)" }
 
+# Every write and delete re-checks for links inside its ShouldProcess block, after any -Confirm wait, so a folder
+# swapped for a junction while a prompt is open is still refused.
 foreach ($d in @($interfaceDir, $addonsDir, $target)) {
     if (-not (Test-Path -LiteralPath $d)) {
-        Assert-NoLink $d '' 'The target path'
-        $parent = [System.IO.Path]::GetDirectoryName($d)
-        if (-not $whatIf -and -not [System.IO.Directory]::Exists($parent)) {
+        if ($declined -and -not [System.IO.Directory]::Exists([System.IO.Path]::GetDirectoryName($d))) {
             Write-Skip "$d\" 'its parent folder was not created'
             continue
         }
         if ($PSCmdlet.ShouldProcess($d, 'Create folder')) {
+            Assert-NoLink $d '' 'The target path'
             [void][System.IO.Directory]::CreateDirectory($d)
             Write-Output "  ${verbCreated}: $d\"
             $dirChanges++
         } elseif ($whatIf) {
             Write-Output "  ${verbCreated}: $d\"
             $dirChanges++
+        } else {
+            $declined = $true
         }
     }
 }
 # Removals only ever delete single files and empty folders: nothing recursive.
 foreach ($rel in $filesToRemove) {
     $t = Join-Path $target $rel
-    Assert-NoLink $t '' 'The target path'
     if ($PSCmdlet.ShouldProcess($t, 'Remove file')) {
+        Assert-NoLink $t '' 'The target path'
         Clear-ReadOnly $t
         [System.IO.File]::Delete($t)
         Write-Output "  ${verbRemoved}: $rel"
@@ -472,16 +482,18 @@ foreach ($rel in $filesToRemove) {
     } elseif ($whatIf) {
         Write-Output "  ${verbRemoved}: $rel"
         $removed++
+    } else {
+        $declined = $true
     }
 }
 foreach ($rel in $dirsToRemove) {
     $t = Join-Path $target $rel
-    Assert-NoLink $t '' 'The target path'
-    if (-not $whatIf -and [System.IO.Directory]::GetFileSystemEntries($t).Length -gt 0) {
+    if ($declined -and [System.IO.Directory]::GetFileSystemEntries($t).Length -gt 0) {
         Write-Skip "$rel\" 'not empty, because something in it was kept'
         continue
     }
     if ($PSCmdlet.ShouldProcess($t, 'Remove empty folder')) {
+        Assert-NoLink $t '' 'The target path'
         # A read-only folder cannot be deleted until that bit is cleared.
         Clear-ReadOnly $t
         [System.IO.Directory]::Delete($t, $false)
@@ -490,12 +502,13 @@ foreach ($rel in $dirsToRemove) {
     } elseif ($whatIf) {
         Write-Output "  ${verbRemoved}: $rel\"
         $dirChanges++
+    } else {
+        $declined = $true
     }
 }
 foreach ($rel in $dirsToCreate) {
     $t = Join-Path $target $rel
-    Assert-NoLink $t '' 'The target path'
-    if (-not $whatIf) {
+    if ($declined) {
         if (-not [System.IO.Directory]::Exists([System.IO.Path]::GetDirectoryName($t))) {
             Write-Skip "$rel\" 'its parent folder was not created'
             continue
@@ -506,19 +519,20 @@ foreach ($rel in $dirsToCreate) {
         }
     }
     if ($PSCmdlet.ShouldProcess($t, 'Create folder')) {
+        Assert-NoLink $t '' 'The target path'
         [void][System.IO.Directory]::CreateDirectory($t)
         $dirChanges++
     } elseif ($whatIf) {
         $dirChanges++
+    } else {
+        $declined = $true
     }
 }
 foreach ($item in $toCopy) {
     $s = Join-Path $source $item.Rel
     $t = Join-Path $target $item.Rel
     $folder = [System.IO.Path]::GetDirectoryName($t)
-    Assert-NoLink $s $source 'The source path'
-    Assert-NoLink $t '' 'The target path'
-    if (-not $whatIf) {
+    if ($declined) {
         if (-not [System.IO.Directory]::Exists($folder)) {
             Write-Skip $item.Rel 'its folder was not created'
             continue
@@ -529,13 +543,18 @@ foreach ($item in $toCopy) {
         }
     }
     if ($PSCmdlet.ShouldProcess($t, "Copy from $s")) {
+        Assert-NoLink $s $source 'The source path'
+        Assert-NoLink $t '' 'The target path'
         # Copy to a new name beside it first, so the installed file stays until its replacement is written.
         # Then delete and move rather than overwrite: overwriting a hard link would write into the file it shares.
-        $temp = Join-Path $folder ('.bis-install-' + [guid]::NewGuid().ToString('N') + '.tmp')
+        # A short name, so long game paths still fit.
+        $temp = Join-Path $folder ('.' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.tmp')
         $written = $false
         try {
             [System.IO.File]::Copy($s, $temp, $false)
             $written = $true
+            # The copy takes the source's read-only bit, which would block deleting it below.
+            Clear-ReadOnly $temp
             if ([System.IO.File]::Exists($t)) {
                 Clear-ReadOnly $t
                 [System.IO.File]::Delete($t)
@@ -543,8 +562,14 @@ foreach ($item in $toCopy) {
             [System.IO.File]::Move($temp, $t)
         } finally {
             # Keep the new copy only if it is all that is left of this file.
-            if ([System.IO.File]::Exists($temp) -and (-not $written -or [System.IO.File]::Exists($t))) {
-                [System.IO.File]::Delete($temp)
+            # A cleanup failure must not replace the error that got us here.
+            try {
+                if ([System.IO.File]::Exists($temp) -and (-not $written -or [System.IO.File]::Exists($t))) {
+                    Clear-ReadOnly $temp
+                    [System.IO.File]::Delete($temp)
+                }
+            } catch {
+                Write-Warning "Could not remove the temporary file $temp; the next run removes it."
             }
         }
         Write-Output "  $verbCopied ($($item.Kind)): $($item.Rel)"
@@ -552,6 +577,8 @@ foreach ($item in $toCopy) {
     } elseif ($whatIf) {
         Write-Output "  $verbCopied ($($item.Kind)): $($item.Rel)"
         $copied++
+    } else {
+        $declined = $true
     }
 }
 
