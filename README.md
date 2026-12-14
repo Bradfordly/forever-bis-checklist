@@ -11,12 +11,75 @@ unconfirmed source.
 
 ## Install
 
+From a checkout of this repository, in a normal (not administrator) Windows PowerShell or Command Prompt:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\install.ps1
+```
+
+This mirrors `BisChecklist\` into `_forever_\Interface\AddOns\BisChecklist`: it copies new and changed files, removes
+files that are no longer in the repository, and prints the source, the target, the commit installed (marked
+"modified" if `BisChecklist\` has local changes) and every file copied or removed. Apart from creating `Interface`
+and `Interface\AddOns` on a fresh client, it writes nothing outside the add-on folder. It never touches `WTF\` or game
+files, never starts the game, elevates or downloads anything, and refuses to run as administrator.
+
+- **Game folder.** By default the script uses `C:\Program Files (x86)\World of Warcraft\_forever_`. If the game is
+  elsewhere, give the full path of the `_forever_` folder itself (not `World of Warcraft`), either in the
+  `WOW_FOREVER_DIR` environment variable or with `-WowDir`, which takes precedence. In PowerShell:
+
+  ```powershell
+  $env:WOW_FOREVER_DIR = 'D:\Games\World of Warcraft\_forever_'
+  powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\install.ps1
+  ```
+
+  Or, in PowerShell or a Command Prompt:
+
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\install.ps1 -WowDir "D:\Games\World of Warcraft\_forever_"
+  ```
+
+  The path must start with a drive letter and end in `_forever_`, on a local drive (not a subst or network
+  drive), with no junction or symbolic link anywhere on it. Don't end a quoted path with a backslash
+  (`"...\_forever_\"`), in a Command Prompt or in Windows PowerShell 5.1 when the path has spaces: `\"` is passed
+  on as a literal quote, the arguments after it (such as `-WhatIf`) are swallowed, and the script refuses the
+  result. If the folder does not exist the script stops; it does not search for the game.
+- **Dry run.** Add `-WhatIf` to see what would be copied or removed without changing anything.
+- **Permissions.** Folders under Program Files are not writable by normal users, and the script will not run as
+  administrator (it has no switch to allow that). If the write is refused, the error prints the exact commands
+  for your account. Run them once from an administrator Command Prompt to create the add-on folder and give your
+  normal account write access to it. Then run the script again from a normal shell:
+
+  ```bat
+  mkdir "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\BisChecklist"
+  icacls "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\BisChecklist" /grant "<PC or domain>\<your normal account>:(OI)(CI)M"
+  ```
+
+  Grant your normal account, the one `whoami` shows in a normal prompt, not `%USERNAME%` from the administrator
+  prompt. If you elevate with a separate administrator account, `%USERNAME%` there names that account.
+- **Elevated shells.** With UAC turned off, or as the built-in Administrator account, every shell is elevated and
+  the script always refuses: install by hand (below).
+- **OneDrive.** A checkout inside OneDrive may be refused, because cloud files can show up as junctions or links
+  (unverified). Clone it to a normal local folder instead.
+- **Loading the change.** Changed Lua files load on `/reload`; a new file or a TOC change needs a client restart.
+
+Exit codes: 0 installed or nothing to do; 1 refused (bad or missing folder, a link on the path, an incomplete
+source, run as administrator); 2 failed while preparing, reading or writing. After a 2 the message says whether
+anything was changed; if the add-on may be partly updated, fix the cause and run the script again. A 1 is
+normally given before anything changes, but a link that appears partway through a run is refused when it is found,
+and the add-on may then be partly updated: the message says so, and running the script again after removing the
+link finishes the install. A changed file is first copied to a temporary name beside it, so a failed copy leaves
+the installed file as it was. If the final rename fails after the old file was deleted, the new copy stays under
+its temporary name, and the next run installs the file again and removes the leftover.
+
+To install by hand instead:
+
 1. Copy the `BisChecklist` folder into `_forever_/Interface/AddOns/`, so the path is
    `_forever_/Interface/AddOns/BisChecklist/BisChecklist.toc`. The folder must be named `BisChecklist`. It carries its
    own copy of the MIT licence.
 2. Restart the game, or `/reload` if it is running.
 
-It targets the WoW: Forever client (`## Interface: 16001`). It does not load on Classic Era clients.
+It targets the WoW: Forever client (`## Interface: 16001`); the script warns if the TOC does not list it. It does not
+load on Classic Era clients.
 
 ## Use
 
@@ -65,6 +128,13 @@ luarocks --lua-version 5.1 install busted 2.3.0-1
 luarocks --lua-version 5.1 install luacheck 1.2.0-1
 luacheck BisChecklist spec
 busted spec
+```
+
+The install script's tests are a plain Windows PowerShell 5.1 script (no Pester needed) that runs it against fake
+`_forever_` folders in `%TEMP%`; CI runs them on `windows-latest`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\test-install.ps1
 ```
 
 ## Licence
