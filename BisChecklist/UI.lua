@@ -72,16 +72,16 @@ local function listed(itemID)
   return type(itemID) == "number" and itemIndex[itemID] ~= nil
 end
 
--- Records one load event for an item on the list: ITEM_DATA_LOAD_RESULT with false marks the ID not in game, and
--- only a load that succeeded (success true, from either event) clears the mark. Anything else (false from
--- GET_ITEM_INFO_RECEIVED, or nil, which it is said to send for an item that does not exist) changes nothing.
--- Returns true when the window should redraw: the load succeeded or the mark changed. So a stream of failed or nil
--- results cannot keep the window redrawing, and items not on the list never do.
 -- True once a mark was added and the window has not redrawn since. The load watcher and the window both hear each
 -- result, in either order: when the watcher hears a false one first, the window's own recordLoad sees no change, and
 -- this is what still makes it redraw.
 local stale = false
 
+-- Records one load event for an item on the list: ITEM_DATA_LOAD_RESULT with false marks the ID not in game, and
+-- only a load that succeeded (success true, from either event) clears the mark. Anything else (false from
+-- GET_ITEM_INFO_RECEIVED, or nil, which it is said to send for an item that does not exist) changes nothing.
+-- Returns true when the window should redraw: the load succeeded or the mark changed. So a stream of failed or nil
+-- results cannot keep the window redrawing, and items not on the list never do.
 local function recordLoad(event, itemID, success)
   if not listed(itemID) then return false end
   if success == true then
