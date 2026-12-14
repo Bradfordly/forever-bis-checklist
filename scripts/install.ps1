@@ -72,8 +72,13 @@ function Assert-NoLink([string]$Path, [string]$Top, [string]$Label) {
     # share must be found before anything below it is touched.
     foreach ($c in $chain) {
         if (Test-ReparsePoint $c) {
-            Stop-Install ("$Label goes through a junction or symbolic link, which is refused: $c`n" +
-                "Pass the real path of the folder instead of a linked one.")
+            $msg = "$Label goes through a junction or symbolic link, which is refused: $c`n" +
+                "Pass the real path of the folder instead of a linked one."
+            # Found while applying, the link appeared after the run had started changing files.
+            if ($script:phase -eq 'apply') {
+                $msg += "`nThe add-on may be partly updated: remove the link and run the script again."
+            }
+            Stop-Install $msg
         }
     }
 }

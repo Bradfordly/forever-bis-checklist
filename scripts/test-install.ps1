@@ -30,7 +30,7 @@ $gitAvailable = [bool](Get-Command git -ErrorAction SilentlyContinue)
 # Copies the add-on and install.ps1 into $Repo, patching the script for the sandbox. $Elevated is 'false' (the
 # normal cases, so they also run on CI runners, which are always elevated), 'true' (to test the refusal on any
 # machine) or 'real' (unpatched detection).
-function Copy-Checkout([string]$Repo, [string]$DefaultWowDir, [string]$Elevated = 'false') {
+function Copy-Checkout([string]$Repo, [string]$DefaultWowDir, [string]$Elevated = 'false', [switch]$BreakMove) {
     [void](New-Item -ItemType Directory -Path (Join-Path $Repo 'scripts') -Force)
     $text = [System.IO.File]::ReadAllText($installScript)
     # Point the default game folder into the sandbox, so no test can ever reach a real install.
@@ -40,6 +40,12 @@ function Copy-Checkout([string]$Repo, [string]$DefaultWowDir, [string]$Elevated 
     $check = '$principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)'
     if (-not $text.Contains($check)) { throw 'install.ps1 no longer has the expected elevation check' }
     if ($Elevated -ne 'real') { $text = $text.Replace($check, "`$$Elevated") }
+    if ($BreakMove) {
+        # Make the final rename of a copied file fail, after the copy and the delete of the old file.
+        $move = '[System.IO.File]::Move($temp, $t)'
+        if (-not $text.Contains($move)) { throw 'install.ps1 no longer has the expected Move call' }
+        $text = $text.Replace($move, "throw 'simulated rename failure'")
+    }
     [System.IO.File]::WriteAllText((Join-Path $Repo 'scripts\install.ps1'), $text, (New-Object System.Text.UTF8Encoding($true)))
     Copy-Item -LiteralPath $addonSource -Destination (Join-Path $Repo 'BisChecklist') -Recurse
 }
@@ -164,22 +170,47 @@ function Invoke-Install($Box, [string[]]$Arguments, [string[]]$InputText = $null
 # must have its default folder patched, and any -WowDir or WOW_FOREVER_DIR must point under the sandbox (or at a
 # drive or path the script refuses as text before touching the disk).
 function Assert-Sandboxed($Box, [string]$ScriptPath, [string[]]$Arguments) {
+    # The script's default game folder must have been patched to a path under the sandbox. Copy-Checkout writes
+    # it as a PowerShell literal, with any apostrophe doubled, so read it back the same way.
     $text = [System.IO.File]::ReadAllText($ScriptPath)
-    if ($text.Contains('World of Warcraft\_forever_''') -and -not $text.Contains("'$($Box.Root)")) {
-        throw "refusing to run ${ScriptPath}: its default game folder is not patched into the sandbox"
+    $m = [regex]::Match($text, '(?m)^\$DefaultWowDir = ''((?:[^'']|'''')*)''\s*$')
+    if (-not $m.Success) { throw "refusing to run ${ScriptPath}: no `$DefaultWowDir line found" }
+    $default = $m.Groups[1].Value -replace "''", "'"
+    if (-not (Test-UnderSandbox $Box $default)) {
+        throw "refusing to run ${ScriptPath}: its default game folder $default is not in the sandbox"
     }
+    # Only the arguments the suite uses: -WowDir <value>, -WhatIf and -Confirm. Anything else (an abbreviation
+    # such as -Wow, or a positional path) could name a folder this guard never sees.
     $values = @()
-    $i = [array]::IndexOf(@($Arguments), '-WowDir')
-    if ($i -ge 0) { $values += $Arguments[$i + 1] }
+    $args2 = @($Arguments)
+    for ($i = 0; $i -lt $args2.Count; $i++) {
+        $a = $args2[$i]
+        if ($a -ceq '-WowDir') {
+            if ($i + 1 -ge $args2.Count) { throw 'refusing to run: -WowDir without a value' }
+            $values += $args2[$i + 1]
+            $i++
+        } elseif (@('-WhatIf', '-Confirm') -cnotcontains $a) {
+            throw "refusing to run with an argument the sandbox guard does not know: $a"
+        }
+    }
     if ($env:WOW_FOREVER_DIR) { $values += $env:WOW_FOREVER_DIR }
     foreach ($v in $values) {
-        $inside = $v.StartsWith($Box.Root, [System.StringComparison]::OrdinalIgnoreCase)
-        # Values that are not a full local path ending in _forever_ never reach the disk.
+        # Values that are not a full local path ending in _forever_ are refused as text, before the disk.
         $refusedAsText = ($v -notmatch '^[A-Za-z]:[\\/]') -or ($v -notmatch '_forever_[\\/]*$')
-        if (-not $inside -and -not $refusedAsText -and $v -notmatch '^[Q-Z]:\\Games\\_forever_$' -and $v -notmatch '^[Q-Z]:\\_forever_$') {
+        if (-not $refusedAsText -and -not (Test-UnderSandbox $Box $v)) {
             throw "refusing to run with game folder $v outside the sandbox"
         }
     }
+}
+
+# Under the sandbox folder, or on a drive letter Find-FreeDrive handed out in this run (a missing drive, or a
+# subst drive mapped into the sandbox).
+function Test-UnderSandbox($Box, [string]$Path) {
+    if ($Path.StartsWith($Box.Root + '\', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    foreach ($d in $script:freeDrives) {
+        if ($Path.StartsWith("${d}:\", [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
 }
 
 # Starts the script with -Confirm and a stdin the test writes to, so a test can change the disk while the script
@@ -219,11 +250,15 @@ function Wait-Until([scriptblock]$Condition, [string]$What) {
     }
 }
 
+$script:freeDrives = @()
 function Find-FreeDrive([switch]$Last) {
     $free = @([char[]]'QRSTUVWXYZ' | Where-Object { -not (Test-Path "${_}:\") })
     if ($free.Count -eq 0) { return $null }
-    if ($Last) { return $free[-1] }
-    return $free[0]
+    $pick = $free[0]
+    if ($Last) { $pick = $free[-1] }
+    # Remembered, so the sandbox guard allows game folders on this drive letter and no other.
+    $script:freeDrives += [string]$pick
+    return $pick
 }
 
 function Add-DenyRule([string]$Path, [string]$Rights, [string]$Inherit = 'ContainerInherit, ObjectInherit') {
@@ -469,38 +504,29 @@ Test-Case 'a locked target with a read-only source leaves no temp file and repor
     Assert-Mirrored $box
 }
 
-Test-Case 'a rename that fails after the delete is recovered by the next run' {
+Test-Case 'a rename that fails after the delete keeps the new copy, and the next run recovers' {
     param($box)
     Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
     $core = Join-Path $box.Target 'Core.lua'
     Add-Content -LiteralPath (Join-Path $box.Source 'Core.lua') -Value '-- changed'
-    # Core.lua keeps its own rights; any new file in the folder may not be deleted or renamed, and the folder
-    # gives no delete-child right. So the copy and the delete work, and the final rename fails.
-    $fileAcl = Get-Acl -LiteralPath $core
-    $fileAcl.SetAccessRuleProtection($true, $true)
-    Set-Acl -LiteralPath $core -AclObject $fileAcl
-    $noDeleteChild = Add-DenyRule $box.Target 'DeleteSubdirectoriesAndFiles' 'None'
-    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $acl = Get-Acl -LiteralPath $box.Target
-    $noDelete = New-Object System.Security.AccessControl.FileSystemAccessRule($me, 'Delete', 'ObjectInherit', 'InheritOnly', 'Deny')
-    $acl.AddAccessRule($noDelete)
-    Set-Acl -LiteralPath $box.Target -AclObject $acl
-    try {
-        $r = Invoke-Install $box @('-WowDir', $box.Wow)
-    } finally {
-        Remove-DenyRule $box.Target $noDeleteChild
-        Remove-DenyRule $box.Target $noDelete
-        # The temporary file keeps the inherited rule it was created with.
-        & icacls.exe $box.Target /reset /T /Q | Out-Null
-    }
+    # A copy of the script whose final rename throws, after the copy and the delete have worked.
+    $broken = Join-Path $box.Root 'repo-broken-move'
+    Copy-Checkout $broken $box.Wow -BreakMove
+    Copy-Item -LiteralPath (Join-Path $box.Source 'Core.lua') -Destination (Join-Path $broken 'BisChecklist\Core.lua') -Force
+    $r = Invoke-Install $box @('-WowDir', $box.Wow) -ScriptPath (Join-Path $broken 'scripts\install.ps1')
     Assert-Code $r 2
+    Assert-Output $r 'simulated rename failure'
     Assert-Output $r 'partly updated'
     Assert-True (-not (Test-Path -LiteralPath $core)) 'expected the rename to fail after the delete'
+    # With the old file gone, the new copy is all that is left, so it must be kept.
     $temps = @(Get-ChildItem -LiteralPath $box.Target -Force -Filter '*.tmp')
     Assert-True ($temps.Count -eq 1) 'the new copy should be kept under its temporary name'
+    $kept = [System.IO.File]::ReadAllText($temps[0].FullName)
+    Assert-True ($kept -eq [System.IO.File]::ReadAllText((Join-Path $box.Source 'Core.lua'))) 'the kept copy is not the new file'
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
     Assert-Output $r 'copied \(added\): Core\.lua'
+    Assert-Output $r ('removed: ' + [regex]::Escape($temps[0].Name))
     Assert-Mirrored $box
 }
 
@@ -580,6 +606,7 @@ Test-Case 'links are checked again right before each write' {
     $r = Complete-Install $run
     Assert-Code $r 1
     Assert-Output $r 'junction or symbolic link'
+    Assert-Output $r 'partly updated'
     Assert-True ((Get-Snapshot $elsewhere) -match '^icon\.txt [0-9A-F-]+$') 'something was written behind the junction'
     Assert-True ((Get-Content -LiteralPath (Join-Path $elsewhere 'icon.txt')) -eq 'keep me') 'file behind the junction changed'
 }
@@ -606,7 +633,77 @@ Test-Case 'a folder swapped for a junction during its own prompt is not deleted 
     $r = Complete-Install $run
     Assert-Code $r 1
     Assert-Output $r 'junction or symbolic link'
+    Assert-Output $r 'partly updated'
     Assert-True (Test-Path -LiteralPath (Join-Path $elsewhere 'x.lua')) 'the file behind the junction was deleted'
+}
+
+# The three folder steps re-check for links inside their ShouldProcess block too. Each case waits at the prompt
+# for that step, swaps a junction in, then answers Yes.
+Test-Case 'a junction swapped in while creating Interface\AddOns is refused' {
+    param($box)
+    $elsewhere = Join-Path $box.Root 'elsewhere'
+    [void](New-Item -ItemType Directory -Path $elsewhere)
+    # Fresh client: prompts are create Interface, create Interface\AddOns, create the add-on folder, ...
+    $run = Start-Install $box @('-WowDir', $box.Wow)
+    $run.Process.StandardInput.WriteLine('Y')
+    Wait-Until { Test-Path -LiteralPath (Join-Path $box.Wow 'Interface') } 'Interface to be created'
+    Start-Sleep -Milliseconds 500
+    New-Junction (Join-Path $box.Wow 'Interface\AddOns') $elsewhere
+    # Yes to AddOns, then No: a later check (on the add-on folder) must not be what catches it.
+    $run.Process.StandardInput.WriteLine('Y')
+    foreach ($i in 1..10) { $run.Process.StandardInput.WriteLine('N') }
+    $r = Complete-Install $run
+    Assert-Code $r 1
+    Assert-Output $r 'junction or symbolic link'
+    Assert-Output $r 'partly updated'
+    Assert-True ((Get-Snapshot $elsewhere) -eq '') 'something was created behind the junction'
+}
+
+Test-Case 'a junction swapped in for a stale folder is not removed' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    Set-Content -LiteralPath (Join-Path $box.Target 'Stale1.lua') -Value '-- 1'
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Target 'Empty'))
+    $elsewhere = Join-Path $box.Root 'elsewhere'
+    [void](New-Item -ItemType Directory -Path $elsewhere)
+    # Prompts: remove Stale1.lua, then remove the empty folder Empty.
+    $run = Start-Install $box @('-WowDir', $box.Wow)
+    $run.Process.StandardInput.WriteLine('Y')
+    Wait-Until { -not (Test-Path -LiteralPath (Join-Path $box.Target 'Stale1.lua')) } 'the first removal'
+    Start-Sleep -Milliseconds 500
+    [System.IO.Directory]::Delete((Join-Path $box.Target 'Empty'), $false)
+    New-Junction (Join-Path $box.Target 'Empty') $elsewhere
+    foreach ($i in 1..10) { $run.Process.StandardInput.WriteLine('Y') }
+    $r = Complete-Install $run
+    Assert-Code $r 1
+    Assert-Output $r 'junction or symbolic link'
+    Assert-Output $r 'partly updated'
+    Assert-True (Test-ReparsePoint (Join-Path $box.Target 'Empty')) 'the junction was removed'
+}
+
+Test-Case 'a junction swapped in for a folder about to be created is refused' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    Set-Content -LiteralPath (Join-Path $box.Target 'Stale1.lua') -Value '-- 1'
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Source 'Media'))
+    Set-Content -LiteralPath (Join-Path $box.Source 'Media\icon.txt') -Value 'icon'
+    $elsewhere = Join-Path $box.Root 'elsewhere'
+    [void](New-Item -ItemType Directory -Path $elsewhere)
+    # Prompts: remove Stale1.lua, then create Media, then copy Media\icon.txt.
+    $run = Start-Install $box @('-WowDir', $box.Wow)
+    $run.Process.StandardInput.WriteLine('Y')
+    Wait-Until { -not (Test-Path -LiteralPath (Join-Path $box.Target 'Stale1.lua')) } 'the first removal'
+    Start-Sleep -Milliseconds 500
+    New-Junction (Join-Path $box.Target 'Media') $elsewhere
+    # Yes to the folder only; the copy after it would be caught by its own check.
+    $run.Process.StandardInput.WriteLine('Y')
+    $run.Process.StandardInput.WriteLine('N')
+    $r = Complete-Install $run
+    Assert-Code $r 1
+    Assert-Output $r 'junction or symbolic link'
+    Assert-Output $r 'partly updated'
+    Assert-NoOutput $r 'skipped: Media'
+    Assert-True ((Get-Snapshot $elsewhere) -eq '') 'something was written behind the junction'
 }
 
 # --- WhatIf and Confirm ---------------------------------------------------------------------------------
@@ -1187,6 +1284,43 @@ Test-Case 'the real elevation check lets a normal shell install (non-elevated ru
     $r = Invoke-Install $box @('-WowDir', $box.Wow) -ScriptPath (Join-Path $box.Root 'repo-real\scripts\install.ps1')
     Assert-Code $r 0
     Assert-True ((Get-Snapshot $box.Target) -eq (Get-Snapshot (Join-Path $box.Root 'repo-real\BisChecklist'))) 'not installed'
+}
+
+Test-Case 'the sandbox guard itself: apostrophes pass, unknown arguments and drives do not' {
+    param($box)
+    # A sandbox under a folder with an apostrophe, as with TEMP under C:\Users\O'Brien.
+    $root = Join-Path $box.Root "O'Brien"
+    $odd = New-Object PSObject -Property @{ Root = $root; Wow = (Join-Path $root 'World of Warcraft\_forever_') }
+    Copy-Checkout (Join-Path $root 'repo') $odd.Wow
+    $script = Join-Path $root 'repo\scripts\install.ps1'
+    Assert-Sandboxed $odd $script @('-WowDir', $odd.Wow, '-WhatIf')
+    Assert-Sandboxed $odd $script @()
+    $refused = 0
+    $unused = @([char[]]'QRSTUVWXYZ' | Where-Object { $script:freeDrives -notcontains [string]$_ }) | Select-Object -First 1
+    $cases = @(
+        @('-Wow', 'C:\Program Files (x86)\World of Warcraft\_forever_'),
+        @('C:\Program Files (x86)\World of Warcraft\_forever_'),
+        @('-WowDir', 'C:\Program Files (x86)\World of Warcraft\_forever_'),
+        @('-WowDir')
+    )
+    if ($unused) { $cases += ,@('-WowDir', "${unused}:\Games\_forever_") }
+    foreach ($c in $cases) {
+        try {
+            Assert-Sandboxed $odd $script $c
+        } catch {
+            $refused++
+            continue
+        }
+        throw "the guard let through: $($c -join ' ')"
+    }
+    Assert-True ($refused -eq $cases.Count) 'not every unsafe argument list was refused'
+    # And an unpatched script is refused outright.
+    try {
+        Assert-Sandboxed $odd $installScript @('-WowDir', $odd.Wow)
+    } catch {
+        return
+    }
+    throw 'the guard let an unpatched install.ps1 through'
 }
 
 Test-Case 'the install script has no switch to allow elevation' {
