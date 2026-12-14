@@ -6,18 +6,21 @@
     Plain Windows PowerShell 5.1, no Pester needed. Each case copies install.ps1 and the add-on into a throwaway
     checkout under %TEMP%, points the script's default game folder at a fake _forever_ folder there, runs it in a
     child process the way an agent does, and checks the exit code, the output and the files on disk. Exits 0 when
-    every case passes, 1 otherwise.
+    every case passes, 1 otherwise, and also 1 when -Only matches no case.
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\test-install.ps1
 
 .PARAMETER Only
     Run only the cases whose name matches this wildcard pattern. Used by the suite itself to run one probe
-    case in a child process.
+    case in a child process. A pattern that matches no case is a failure: the run exits 1. An empty pattern is
+    refused.
 #>
 # CmdletBinding, so a misspelled parameter (such as -Onyl) is an error, not silently ignored.
 [CmdletBinding()]
 param(
+    # Not empty: -Only '' would otherwise run the whole suite.
+    [ValidateNotNullOrEmpty()]
     [string]$Only
 )
 
@@ -36,20 +39,85 @@ $principal = New-Object System.Security.Principal.WindowsPrincipal([System.Secur
 $isElevated = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
 $gitAvailable = [bool](Get-Command git -ErrorAction SilentlyContinue)
 
-# Environment variables that point git at another repository whatever -C says.
+# Environment variables that point git at another repository whatever -C says. Set-GitEnvTo sets each of them.
 $gitEnvVars = @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR')
 
-# Runs git in $Dir for test setup, with the variables above cleared for the call, so it can only ever act on the
-# sandbox repository it names. Variables that inject configuration (GIT_CONFIG, GIT_CONFIG_GLOBAL,
-# GIT_CONFIG_COUNT with GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n, and so on) and GIT_TEMPLATE_DIR are cleared too.
-function Invoke-TestGit([string]$Dir, [string[]]$GitArgs, [switch]$Check) {
-    $names = @($gitEnvVars) + @('GIT_TEMPLATE_DIR') +
-        @(Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_CONFIG*' } | ForEach-Object { $_.Name })
-    $saved = @{}
-    foreach ($name in $names) {
-        $saved[$name] = [System.Environment]::GetEnvironmentVariable($name)
-        [System.Environment]::SetEnvironmentVariable($name, $null)
+# .NET's SetEnvironmentVariable deletes a variable set to an empty string, and its GetEnvironmentVariable reads an
+# empty one as missing. Windows itself keeps empty values (GIT_CONFIG_VALUE_0= is the usual way to reset a
+# credential helper), so the suite saves and restores variables through these, which keep them.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections;
+using System.Runtime.InteropServices;
+public static class BisTestEnv {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetEnvironmentVariableW(string name, string value);
+    // Sets the value as it is, "" included.
+    public static void Set(string name, string value) {
+        if (!SetEnvironmentVariableW(name, value ?? "")) { throw new System.ComponentModel.Win32Exception(); }
     }
+    public static void Unset(string name) {
+        if (!SetEnvironmentVariableW(name, null) && Marshal.GetLastWin32Error() != 203) {
+            throw new System.ComponentModel.Win32Exception();
+        }
+    }
+    // The value, "" for a variable that is set but empty, or null for one that is not set. Names are matched
+    // without case, as Windows does.
+    public static string Get(string name) {
+        foreach (DictionaryEntry e in Environment.GetEnvironmentVariables()) {
+            if (string.Equals((string)e.Key, name, StringComparison.OrdinalIgnoreCase)) { return (string)e.Value; }
+        }
+        return null;
+    }
+}
+'@
+
+# Sets a variable, "" included, or deletes it when $Value is $null. Untyped on purpose: PowerShell turns $null
+# into "" on the way into a [string] parameter, of a function or a .NET method alike.
+function Set-TestEnv([string]$Name, $Value) {
+    if ($null -eq $Value) { [BisTestEnv]::Unset($Name) } else { [BisTestEnv]::Set($Name, [string]$Value) }
+}
+
+# The variables kept out of the run and out of test git: WOW_FOREVER_DIR, everything that points git at another
+# repository or another object store, the template folder, the trace switches (GIT_TRACE*, which write to files),
+# and every variable that injects configuration (GIT_CONFIG, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM,
+# GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT, and so on). GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n are left alone:
+# without GIT_CONFIG_COUNT git ignores them. Names are read from the environment block as a list, since Get-ChildItem
+# Env: fails when two variables differ only in case (http_proxy and HTTP_PROXY).
+function Get-SandboxedNames {
+    $present = @([System.Environment]::GetEnvironmentVariables().Keys | Where-Object {
+        ($_ -like 'GIT_CONFIG*' -and $_ -notmatch '^GIT_CONFIG_(KEY|VALUE)_') -or $_ -like 'GIT_TRACE*'
+    } | ForEach-Object { $_.ToUpperInvariant() })
+    $fixed = @('WOW_FOREVER_DIR') + $gitEnvVars + @('GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE',
+        'GIT_TEMPLATE_DIR', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM')
+    return @($fixed + $present | Sort-Object -Unique)
+}
+
+# Clears the variables and returns their old values, for Restore-SandboxedEnv.
+function Clear-SandboxedEnv {
+    $saved = @{}
+    foreach ($name in (Get-SandboxedNames)) {
+        $saved[$name] = [BisTestEnv]::Get($name)
+        Set-TestEnv $name $null
+    }
+    return $saved
+}
+
+# Puts back the values Clear-SandboxedEnv saved, empty ones included, and clears any such variable set since.
+function Restore-SandboxedEnv($Saved) {
+    foreach ($name in (Get-SandboxedNames)) {
+        if (-not $Saved.ContainsKey($name)) { Set-TestEnv $name $null }
+    }
+    foreach ($name in $Saved.Keys) { Set-TestEnv $name $Saved[$name] }
+}
+
+# Runs git in $Dir for test setup, with the variables above cleared for the call, so it can only ever act on the
+# sandbox repository it names. It reads no global or system configuration either: GIT_CONFIG_GLOBAL=NUL and
+# GIT_CONFIG_NOSYSTEM=1 for the call.
+function Invoke-TestGit([string]$Dir, [string[]]$GitArgs, [switch]$Check) {
+    $saved = Clear-SandboxedEnv
+    Set-TestEnv 'GIT_CONFIG_GLOBAL' 'NUL'
+    Set-TestEnv 'GIT_CONFIG_NOSYSTEM' '1'
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -65,17 +133,21 @@ function Invoke-TestGit([string]$Dir, [string[]]$GitArgs, [switch]$Check) {
         $out
     } finally {
         $ErrorActionPreference = $old
-        foreach ($name in $names) { [System.Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        Restore-SandboxedEnv $saved
     }
 }
 
-# A git checkout with one commit of everything in $Dir. The commit runs no hooks and signs nothing, whatever the
-# user's global configuration says.
+# Options for every setup call: no hooks, no excludes file, no signing. Invoke-TestGit already keeps out global and
+# system configuration; these also cover the repository's own.
+$testGitOptions = @('-c', 'core.hooksPath=NUL', '-c', 'core.excludesFile=NUL', '-c', 'commit.gpgsign=false')
+
+# A git checkout with one commit of everything in $Dir. With no template folder (--template=) the new repository
+# has no hooks and no config from a template, and the options above keep hooks, excludes and signing off.
 function New-TestRepo([string]$Dir) {
-    [void](Invoke-TestGit $Dir @('init', '-q') -Check)
-    [void](Invoke-TestGit $Dir @('add', '-A') -Check)
-    [void](Invoke-TestGit $Dir @('-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
-        '-c', 'core.hooksPath=NUL', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'test') -Check)
+    [void](Invoke-TestGit $Dir (@('init', '-q', '--template=')) -Check)
+    [void](Invoke-TestGit $Dir ($testGitOptions + @('add', '-A')) -Check)
+    [void](Invoke-TestGit $Dir ($testGitOptions + @('-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+        'commit', '-q', '-m', 'test')) -Check)
 }
 
 # --- Sandbox --------------------------------------------------------------------------------------------
@@ -221,7 +293,7 @@ function Invoke-Install($Box, [string[]]$Arguments, [string[]]$InputText = $null
 
 # Every run must stay inside the sandbox, so the suite is safe on a machine with the game installed: the script
 # must have its default folder patched, and any -WowDir or WOW_FOREVER_DIR must point under the sandbox (or at a
-# drive or path the script refuses as text before touching the disk). A value with a double quote or a NUL is
+# drive or path the script refuses as text before touching the disk). An argument with a double quote or a NUL is
 # always refused, wherever it points.
 function Assert-Sandboxed($Box, [string]$ScriptPath, [string[]]$Arguments) {
     # The script's default game folder must have been patched to a path under the sandbox. Copy-Checkout writes
@@ -237,28 +309,38 @@ function Assert-Sandboxed($Box, [string]$ScriptPath, [string[]]$Arguments) {
     # such as -Wow, or a positional path) could name a folder this guard never sees.
     $values = @()
     $args2 = @($Arguments)
+    if ($env:WOW_FOREVER_DIR) { $values += $env:WOW_FOREVER_DIR }
+    # A double quote or a NUL in any argument (or in WOW_FOREVER_DIR) is refused, whatever it is attached to: on a
+    # command line a quote can end a value early and turn the rest into other arguments, and Windows cuts the
+    # whole command line at a NUL, dropping everything after it (such as -WhatIf). Either way the guard cannot
+    # tell what the script would see.
+    foreach ($a in @($args2) + @($values)) {
+        if ($a -match '[\x00"]') {
+            throw "refusing to run with an argument containing a double quote or a NUL: $($a -replace '\x00', '<NUL>')"
+        }
+    }
+    # Names are compared as exact text: PowerShell's own -eq and -contains use the current culture, which ignores
+    # characters such as U+00AD (soft hyphen), so '-What<U+00AD>If' would pass as -WhatIf.
     for ($i = 0; $i -lt $args2.Count; $i++) {
         $a = $args2[$i]
-        if ($a -ceq '-WowDir') {
+        if ([string]::Equals($a, '-WowDir', [System.StringComparison]::Ordinal)) {
             if ($i + 1 -ge $args2.Count) { throw 'refusing to run: -WowDir without a value' }
             $values += $args2[$i + 1]
             $i++
-        } elseif (@('-WhatIf', '-Confirm') -cnotcontains $a) {
+        } elseif (-not ([string]::Equals($a, '-WhatIf', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($a, '-Confirm', [System.StringComparison]::Ordinal))) {
             throw "refusing to run with an argument the sandbox guard does not know: $a"
         }
     }
-    if ($env:WOW_FOREVER_DIR) { $values += $env:WOW_FOREVER_DIR }
     foreach ($v in $values) {
-        # A double quote or a NUL is not skipped as "refused as text": on a command line a quote can end the value
-        # early and turn the rest into other arguments, and Windows cuts the whole command line at a NUL, dropping
-        # -WowDir's value and everything after it (such as -WhatIf). Either way the guard cannot tell what the
-        # script would see, so refuse it.
-        if ($v -match '[\x00"]') {
-            throw "refusing to run with a game folder containing a double quote or a NUL: $($v -replace '\x00', '<NUL>')"
-        }
         # Values that are not a full local path ending in _forever_ are refused as text, before the disk.
         # So are paths with a wildcard. A '..' is not refused here: Test-UnderSandbox resolves it.
-        $refusedAsText = ($v -notmatch '^[A-Za-z]:[\\/]') -or ($v -notmatch '_forever_[\\/]*$') -or ($v -match '[*?<>|]')
+        # The last segment is tested the way install.ps1 tests it, with the same culture-aware comparisons: there a
+        # segment of only ignorable characters (such as U+00AD) counts as empty and is dropped, so
+        # ...\_forever_\<U+00AD> names the _forever_ folder itself and must be checked, not passed as text.
+        $last = @($v -split '[\\/]' | Where-Object { $_ -ne '' })
+        $refusedAsText = ($v -notmatch '^[A-Za-z]:[\\/]') -or ($last.Count -eq 0) -or ($last[-1] -ine '_forever_') -or
+            ($v -match '[*?<>|]')
         if (-not $refusedAsText -and -not (Test-UnderSandbox $Box $v)) {
             throw "refusing to run with game folder $v outside the sandbox"
         }
@@ -396,25 +478,9 @@ function Test-Case([string]$Name, [scriptblock]$Body) {
     }
 }
 
-# Keep the caller's own settings out of the tests and their child processes. GIT_DIR and friends override
-# git -C, so from a git hook (or a shell that sets them) the tests' own git commands would land in that real
-# repository.
-$sandboxedVars = @('WOW_FOREVER_DIR') + $gitEnvVars
-
-# Clears the variables for the run and returns their old values, for Restore-SandboxedEnv.
-function Clear-SandboxedEnv {
-    $saved = @{}
-    foreach ($name in $sandboxedVars) {
-        $saved[$name] = [System.Environment]::GetEnvironmentVariable($name)
-        [System.Environment]::SetEnvironmentVariable($name, $null)
-    }
-    return $saved
-}
-
-function Restore-SandboxedEnv($Saved) {
-    foreach ($name in $sandboxedVars) { [System.Environment]::SetEnvironmentVariable($name, $Saved[$name]) }
-}
-
+# Keep the caller's own settings (see Get-SandboxedNames) out of the tests and their child processes, the
+# installer runs included. GIT_DIR and friends override git -C, so from a git hook (or a shell that sets them) the
+# tests' own git commands would land in that real repository.
 $savedEnv = Clear-SandboxedEnv
 
 try {
@@ -1301,6 +1367,67 @@ function Set-GitEnvTo([string]$Other) {
     }
 }
 
+# Sets the caller's environment as a git hook or a configured shell might leave it: every variable the suite must
+# keep out, two of them empty, plus GIT_CONFIG_KEY_0 and an empty GIT_CONFIG_VALUE_0 (the usual way to reset a
+# credential helper). Returns what Exit-CallerEnv needs to put the environment back; .Set holds the values set.
+function Enter-CallerEnv($Box) {
+    $extra = @('GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0')
+    $savedExtra = @{}
+    foreach ($name in $extra) { $savedExtra[$name] = [BisTestEnv]::Get($name) }
+    $saved = Clear-SandboxedEnv
+    $other = Join-Path $Box.Root 'other-repo'
+    Set-GitEnvTo $other
+    $set = [ordered]@{}
+    foreach ($name in $gitEnvVars) { $set[$name] = [System.Environment]::GetEnvironmentVariable($name) }
+    $set['WOW_FOREVER_DIR'] = Join-Path $Box.Root 'nowhere\_forever_'
+    $set['GIT_ALTERNATE_OBJECT_DIRECTORIES'] = Join-Path $other '.git\objects'
+    $set['GIT_NAMESPACE'] = 'leak'
+    $set['GIT_TEMPLATE_DIR'] = Join-Path $Box.Root 'templates'
+    $set['GIT_TRACE'] = Join-Path $Box.Root 'trace.txt'
+    $set['GIT_TRACE_SETUP'] = Join-Path $Box.Root 'trace-setup.txt'
+    $set['GIT_CONFIG'] = Join-Path $Box.Root 'config.txt'
+    $set['GIT_CONFIG_GLOBAL'] = Join-Path $Box.Root 'global.txt'
+    $set['GIT_CONFIG_SYSTEM'] = Join-Path $Box.Root 'system.txt'
+    $set['GIT_CONFIG_NOSYSTEM'] = ''
+    $set['GIT_CONFIG_PARAMETERS'] = "'user.name'='leak'"
+    $set['GIT_CONFIG_COUNT'] = '1'
+    $set['GIT_CONFIG_KEY_0'] = 'credential.helper'
+    $set['GIT_CONFIG_VALUE_0'] = ''
+    foreach ($name in $set.Keys) { Set-TestEnv $name $set[$name] }
+    return New-Object PSObject -Property @{ Set = $set; Saved = $saved; SavedExtra = $savedExtra }
+}
+
+function Exit-CallerEnv($State) {
+    Restore-SandboxedEnv $State.Saved
+    foreach ($name in $State.SavedExtra.Keys) { Set-TestEnv $name $State.SavedExtra[$name] }
+}
+
+# Asserts that every variable in $Expected is set to exactly that value, an empty one included.
+function Assert-EnvIs($Expected, [string]$What) {
+    foreach ($name in $Expected.Keys) {
+        $value = [BisTestEnv]::Get($name)
+        Assert-True (($null -ne $value) -and ($value -ceq $Expected[$name])) "$name was not $What (it is '$value')"
+    }
+}
+
+# Runs this suite in a child process. The child is marked with BIS_TEST_CHILD, and the cases that start a child
+# skip themselves there, so a broken -Only filter cannot make the suite start itself over and over.
+function Invoke-ChildSuite([string[]]$Arguments) {
+    $saved = [BisTestEnv]::Get('BIS_TEST_CHILD')
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    Set-TestEnv 'BIS_TEST_CHILD' '1'
+    try {
+        $lines = & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $selfScript @Arguments 2>&1 |
+            ForEach-Object { [string]$_ }
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $old
+        Set-TestEnv 'BIS_TEST_CHILD' $saved
+    }
+    return New-Object PSObject -Property @{ Code = $code; Output = (@($lines) -join "`n") }
+}
+
 # A throwaway repository for the git variables to point at, and a snapshot of everything a leak could change in it.
 function New-OtherRepo($Box) {
     $other = Join-Path $Box.Root 'other-repo'
@@ -1320,20 +1447,81 @@ Test-Case 'test git setup ignores GIT_DIR and the other git variables' {
     if (-not $gitAvailable) { return 'skip' }
     $other = New-OtherRepo $box
     $before = Get-RepoState $other
-    $saved = Clear-SandboxedEnv
+    $state = Enter-CallerEnv $box
     try {
-        Set-GitEnvTo $other
         New-TestRepo $box.Repo
     } finally {
-        Restore-SandboxedEnv $saved
+        Exit-CallerEnv $state
     }
     Assert-True ((Get-RepoState $other) -eq $before) 'the repository named by the git variables was changed'
     Assert-True (Test-Path -LiteralPath (Join-Path $box.Repo '.git')) 'the sandbox repository was not created'
+    Assert-True (-not (Test-Path -LiteralPath $state.Set['GIT_TRACE'])) 'test git wrote the trace GIT_TRACE asked for'
     $files = @(Invoke-TestGit $box.Repo @('ls-files') -Check)
     Assert-True ($files -contains 'BisChecklist/Core.lua') 'the sandbox repository has no commit of the add-on'
     # Its objects are in its own object store, not the other repository's.
     $type = @(Invoke-TestGit $box.Repo @('cat-file', '-t', 'HEAD:BisChecklist/Core.lua') -Check)
     Assert-True ($type -contains 'blob') 'the sandbox commit is missing its objects'
+}
+
+Test-Case 'test git sees none of the caller''s git variables and no global or system configuration' {
+    param($box)
+    if (-not $gitAvailable) { return 'skip' }
+    $dir = Join-Path $box.Root 'not-a-repo'
+    [void](New-Item -ItemType Directory -Path $dir)
+    $state = Enter-CallerEnv $box
+    try {
+        # A shell alias prints the environment git runs its commands with.
+        $lines = @(Invoke-TestGit $dir @('-c', 'alias.envprobe=!env', 'envprobe') -Check)
+        # And every variable is back afterwards, the empty ones included.
+        Assert-EnvIs $state.Set 'restored after a test git call'
+    } finally {
+        Exit-CallerEnv $state
+    }
+    $seen = @{}
+    foreach ($line in $lines) { if ($line -match '^(GIT_[A-Za-z0-9_]+)=(.*)$') { $seen[$Matches[1]] = $Matches[2] } }
+    Assert-True ($seen.Count -gt 0) "the probe printed no git variables: $($lines -join ' ')"
+    Assert-True ($seen['GIT_CONFIG_GLOBAL'] -ceq 'NUL') "git did not get GIT_CONFIG_GLOBAL=NUL: $($seen['GIT_CONFIG_GLOBAL'])"
+    Assert-True ($seen['GIT_CONFIG_NOSYSTEM'] -ceq '1') "git did not get GIT_CONFIG_NOSYSTEM=1: $($seen['GIT_CONFIG_NOSYSTEM'])"
+    # git sets GIT_CONFIG_PARAMETERS itself for the alias; the caller's value must not be in it.
+    Assert-True ([string]$seen['GIT_CONFIG_PARAMETERS'] -notmatch 'leak') "git saw the caller's GIT_CONFIG_PARAMETERS"
+    foreach ($name in $state.Set.Keys) {
+        if (@('GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_KEY_0',
+              'GIT_CONFIG_VALUE_0') -contains $name) { continue }
+        Assert-True (-not $seen.ContainsKey($name)) "git saw the caller's $name"
+    }
+}
+
+Test-Case 'test git setup turns off templates, hooks, excludes and signing' {
+    param($box)
+    # A stand-in for git that records each call; as a function it is found before git.exe.
+    $calls = New-Object System.Collections.ArrayList
+    function git { [void]$calls.Add(@($args)); $global:LASTEXITCODE = 0 }
+    New-TestRepo $box.Repo
+    Assert-True ($calls.Count -eq 3) "expected init, add and commit, got $($calls.Count) calls"
+    # The options must come before the command, or git would not read them as -c options.
+    $expect = @(
+        @('init', @('--template=')),
+        @('add', @('-c', 'core.hooksPath=NUL', '-c', 'core.excludesFile=NUL')),
+        @('commit', @('-c', 'core.hooksPath=NUL', '-c', 'core.excludesFile=NUL', '-c', 'commit.gpgsign=false'))
+    )
+    for ($i = 0; $i -lt 3; $i++) {
+        $tokens = @($calls[$i])
+        $command = $expect[$i][0]
+        $at = [array]::IndexOf($tokens, $command)
+        Assert-True ($at -ge 0) "call $i is not git ${command}: $($tokens -join ' ')"
+        $line = ' ' + ($tokens -join ' ') + ' '
+        $before = ' ' + (@($tokens[0..($at - 1)]) -join ' ') + ' '
+        $after = ' ' + (@($tokens[$at..($tokens.Count - 1)]) -join ' ') + ' '
+        $options = $expect[$i][1]
+        if ($command -eq 'init') {
+            Assert-True ($after -like '* --template= *') "git init runs with a template folder: $line"
+            continue
+        }
+        for ($j = 0; $j -lt $options.Count; $j += 2) {
+            $pair = ' ' + $options[$j] + ' ' + $options[$j + 1] + ' '
+            Assert-True ($before.Contains($pair)) "git $command runs without$pair before the command:$line"
+        }
+    }
 }
 
 Test-Case 'test git setup stops when a git call fails' {
@@ -1345,7 +1533,7 @@ Test-Case 'test git setup stops when a git call fails' {
     try {
         New-TestRepo $notADir
     } catch {
-        Assert-True ($_.Exception.Message -match 'git init -q failed') "unexpected error: $($_.Exception.Message)"
+        Assert-True ($_.Exception.Message -match 'git init -q --template= failed') "unexpected error: $($_.Exception.Message)"
         return
     }
     throw 'New-TestRepo went on after git init failed'
@@ -1362,86 +1550,86 @@ Test-Case 'test git setup stops when git add or git commit fails' {
     Set-Content -LiteralPath (Join-Path $locked '.git\index.lock') -Value ''
     $message = $null
     try { New-TestRepo $locked } catch { $message = $_.Exception.Message }
-    Assert-True ($message -match 'git add -A failed') "git add did not stop the setup: $message"
+    Assert-True ($message -match ' add -A failed') "git add did not stop the setup: $message"
+    # git's complaint arrives on stderr: its text is shown, not the type name of the error record.
+    Assert-True ($message -match 'index\.lock') "the setup error does not show what git said: $message"
+    Assert-True ($message -notmatch 'RemoteException') "stderr shows as a type name: $message"
     # commit: an empty folder has nothing to commit.
     $empty = Join-Path $box.Root 'empty'
     [void](New-Item -ItemType Directory -Path $empty)
     $message = $null
     try { New-TestRepo $empty } catch { $message = $_.Exception.Message }
     Assert-True ($message -match 'commit -q -m test failed') "git commit did not stop the setup: $message"
-    Assert-True ($message -notmatch 'RemoteException') "stderr shows as a type name: $message"
 }
 
-Test-Case 'the run clears WOW_FOREVER_DIR and the git variables, and restores them' {
+Test-Case 'the run clears the caller''s git variables and WOW_FOREVER_DIR, and restores them, empty ones too' {
     param($box)
-    $saved = Clear-SandboxedEnv
+    $state = Enter-CallerEnv $box
     try {
-        $env:WOW_FOREVER_DIR = Join-Path $box.Root 'nowhere\_forever_'
-        Set-GitEnvTo (Join-Path $box.Root 'other-repo')
-        $values = @{}
-        foreach ($name in $sandboxedVars) { $values[$name] = [System.Environment]::GetEnvironmentVariable($name) }
         $inner = Clear-SandboxedEnv
-        foreach ($name in $sandboxedVars) {
-            Assert-True (-not [System.Environment]::GetEnvironmentVariable($name)) "$name was not cleared"
-            Assert-True ($inner[$name] -eq $values[$name]) "$name was not saved"
+        foreach ($name in $state.Set.Keys) {
+            if (@('GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0') -contains $name) { continue }
+            Assert-True ($null -eq [BisTestEnv]::Get($name)) "$name was not cleared"
+            Assert-True (($null -ne $inner[$name]) -and ($inner[$name] -ceq $state.Set[$name])) "$name was not saved"
         }
+        # A variable set after the clear goes again on restore.
+        Set-TestEnv 'GIT_TRACE_PACKET' '1'
         Restore-SandboxedEnv $inner
-        foreach ($name in $sandboxedVars) {
-            Assert-True ([System.Environment]::GetEnvironmentVariable($name) -eq $values[$name]) "$name was not restored"
-        }
+        Assert-True ($null -eq [BisTestEnv]::Get('GIT_TRACE_PACKET')) 'a variable set after the clear was kept'
+        Assert-EnvIs $state.Set 'restored'
     } finally {
-        Restore-SandboxedEnv $saved
+        Exit-CallerEnv $state
     }
 }
 
 # Runs in a child copy of the suite (see the next case), and in the normal run, where it passes trivially.
 Test-Case 'probe: the git variables and WOW_FOREVER_DIR are clear during the run' {
     param($box)
-    # Listed here, not taken from $sandboxedVars: a name dropped from that list must still be caught.
+    # Listed here, not taken from Get-SandboxedNames: a name dropped from there must still be caught.
     foreach ($name in @('WOW_FOREVER_DIR', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
-                          'GIT_COMMON_DIR')) {
-        Assert-True (-not [System.Environment]::GetEnvironmentVariable($name)) "$name is set during the run"
+                          'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_TEMPLATE_DIR',
+                          'GIT_TRACE', 'GIT_TRACE_SETUP', 'GIT_CONFIG', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM',
+                          'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT')) {
+        Assert-True ($null -eq [BisTestEnv]::Get($name)) "$name is set during the run"
     }
 }
 
 Test-Case 'the run-wide clear removes git variables and WOW_FOREVER_DIR set by the caller' {
     param($box)
-    $saved = Clear-SandboxedEnv
-    $old = $ErrorActionPreference
+    if ($env:BIS_TEST_CHILD) { return 'skip' }
+    $state = Enter-CallerEnv $box
     try {
-        # The caller's environment, as a git hook or a configured shell would leave it.
-        $env:WOW_FOREVER_DIR = Join-Path $box.Root 'nowhere\_forever_'
-        Set-GitEnvTo (Join-Path $box.Root 'other-repo')
-        $ErrorActionPreference = 'Continue'
-        $lines = & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $selfScript -Only 'probe: *' 2>&1 |
-            ForEach-Object { [string]$_ }
-        $code = $LASTEXITCODE
+        $r = Invoke-ChildSuite @('-Only', 'probe: *')
     } finally {
-        $ErrorActionPreference = $old
-        Restore-SandboxedEnv $saved
+        Exit-CallerEnv $state
     }
-    $out = @($lines) -join "`n"
-    Assert-True ($code -eq 0) "the child run failed (exit $code):`n$out"
-    Assert-True ($out -match 'PASS  probe: the git variables') "the probe did not pass:`n$out"
-    Assert-True ($out -match '(?m)^1 passed, 0 failed') "the child run did not run exactly the probe:`n$out"
+    Assert-True ($r.Code -eq 0) "the child run failed (exit $($r.Code)):`n$($r.Output)"
+    Assert-True ($r.Output -match 'PASS  probe: the git variables') "the probe did not pass:`n$($r.Output)"
+    Assert-True ($r.Output -match '(?m)^1 passed, 0 failed') "the child run did not run exactly the probe:`n$($r.Output)"
 }
 
-Test-Case 'an -Only that matches nothing fails, and a misspelled parameter is rejected' {
+Test-Case 'in a child run, the cases that start a child skip themselves' {
     param($box)
-    $old = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $lines = & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $selfScript -Only 'no such case' 2>&1 |
-            ForEach-Object { [string]$_ }
-        $noMatch = $LASTEXITCODE
-        $null = & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $selfScript -Onyl 'probe: *' 2>&1
-        $misspelled = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $old
-    }
-    Assert-True ($noMatch -ne 0) 'an -Only that matched nothing exited 0'
-    Assert-True ((@($lines) -join "`n") -match 'No case matches') 'no message for an -Only that matched nothing'
-    Assert-True ($misspelled -ne 0) 'a misspelled -Onyl was accepted'
+    if ($env:BIS_TEST_CHILD) { return 'skip' }
+    $r = Invoke-ChildSuite @('-Only', 'the run-wide clear removes*')
+    Assert-True ($r.Code -eq 0) "the child run failed (exit $($r.Code)):`n$($r.Output)"
+    Assert-True ($r.Output -match '(?m)^0 passed, 0 failed, 1 skipped') "the case did not skip itself in the child:`n$($r.Output)"
+}
+
+Test-Case 'an -Only that matches nothing fails, and a misspelled or empty one is rejected' {
+    param($box)
+    if ($env:BIS_TEST_CHILD) { return 'skip' }
+    $r = Invoke-ChildSuite @('-Only', 'no such case')
+    Assert-True ($r.Code -ne 0) 'an -Only that matched nothing exited 0'
+    Assert-True ($r.Output -match 'No case matches') "no message for an -Only that matched nothing:`n$($r.Output)"
+    # With a valid -Only, so that a child that ignored -Onyl would run just the probe and pass.
+    $r = Invoke-ChildSuite @('-Only', 'probe: *', '-Onyl', 'x')
+    Assert-True ($r.Code -ne 0) "a misspelled -Onyl was accepted:`n$($r.Output)"
+    Assert-True ($r.Output -notmatch 'PASS  probe') "the child ran the probe despite -Onyl:`n$($r.Output)"
+    # Windows PowerShell drops an empty argument on the way to a child, so the check is read from the script.
+    $attributes = @((Get-Command $selfScript).Parameters['Only'].Attributes |
+        Where-Object { $_ -is [System.Management.Automation.ValidateNotNullOrEmptyAttribute] })
+    Assert-True ($attributes.Count -eq 1) '-Only accepts an empty pattern, which would run the whole suite'
 }
 
 Test-Case 'the commit line ignores GIT_DIR and the other git variables' {
@@ -1577,37 +1765,52 @@ Test-Case 'the sandbox guard itself: apostrophes pass, unknown arguments and dri
     $script = Join-Path $root 'repo\scripts\install.ps1'
     Assert-Sandboxed $odd $script @('-WowDir', $odd.Wow, '-WhatIf')
     Assert-Sandboxed $odd $script @()
-    $refused = 0
     $unused = @([char[]]'QRSTUVWXYZ' | Where-Object { $script:freeDrives -notcontains [string]$_ }) | Select-Object -First 1
+    $unknown = 'argument the sandbox guard does not know'
+    $outside = 'outside the sandbox'
+    $quoteOrNul = 'double quote or a NUL'
+    $shy = [string][char]0x00AD
+    # Each unsafe argument list, with the reason the guard must give: one refused for another reason (a typo in
+    # the guard itself, say) does not count.
     $cases = @(
-        @('-Wow', 'C:\Program Files (x86)\World of Warcraft\_forever_'),
-        @('C:\Program Files (x86)\World of Warcraft\_forever_'),
-        @('-WowDir', 'C:\Program Files (x86)\World of Warcraft\_forever_'),
+        @($unknown, @('-Wow', 'C:\Program Files (x86)\World of Warcraft\_forever_')),
+        @($unknown, @('C:\Program Files (x86)\World of Warcraft\_forever_')),
+        # Looks like -WhatIf to PowerShell's own comparisons, which ignore the soft hyphen; the script would not.
+        @($unknown, @('-WowDir', $odd.Wow, ('-What' + $shy + 'If'))),
+        @($outside, @('-WowDir', 'C:\Program Files (x86)\World of Warcraft\_forever_')),
         # Starts like a path the script refuses as text, but resolves to the real install.
-        @('-WowDir', 'C:\Program Files (x86)\World of Warcraft\_retail_\..\_forever_'),
+        @($outside, @('-WowDir', 'C:\Program Files (x86)\World of Warcraft\_retail_\..\_forever_')),
         # Starts inside the sandbox, but resolves outside it.
-        @('-WowDir', ($root + '\..\..\World of Warcraft\_forever_')),
+        @($outside, @('-WowDir', ($root + '\..\..\World of Warcraft\_forever_'))),
+        # Does not end in _forever_ as text, but install.ps1 drops a segment of only a soft hyphen and uses the
+        # real _forever_ folder.
+        @($outside, @('-WowDir', ('C:\Program Files (x86)\World of Warcraft\_forever_\' + $shy))),
         # A double quote is refused, not skipped: here it would end the value early and pass -WhatIf as its own
         # argument to a real install ...
-        @('-WowDir', 'C:\Program Files (x86)\World of Warcraft\_forever_" -WhatIf'),
+        @($quoteOrNul, @('-WowDir', 'C:\Program Files (x86)\World of Warcraft\_forever_" -WhatIf')),
         # ... and it is refused even inside the sandbox.
-        @('-WowDir', ($odd.Wow + '"')),
+        @($quoteOrNul, @('-WowDir', ($odd.Wow + '"'))),
         # A NUL: the value no longer ends in _forever_, but Windows cuts the command line at the NUL, so the child
         # would see no -WowDir value at all.
-        @('-WowDir', ($odd.Wow + [char]0 + 'x'), '-WhatIf'),
-        @('-WowDir')
+        @($quoteOrNul, @('-WowDir', ($odd.Wow + [char]0 + 'x'), '-WhatIf')),
+        # A NUL after a switch: PowerShell's comparisons ignore it, and the command line would end there.
+        @($quoteOrNul, @(('-WhatIf' + [char]0), '-WowDir', $odd.Wow)),
+        @('without a value', @('-WowDir'))
     )
-    if ($unused) { $cases += ,@('-WowDir', "${unused}:\Games\_forever_") }
+    if ($unused) { $cases += ,@($outside, @('-WowDir', "${unused}:\Games\_forever_")) }
     foreach ($c in $cases) {
+        $reason = $c[0]
+        $arguments = @($c[1])
+        $shown = ($arguments -join ' ') -replace '\x00', '<NUL>'
+        $message = $null
         try {
-            Assert-Sandboxed $odd $script $c
+            Assert-Sandboxed $odd $script $arguments
         } catch {
-            $refused++
-            continue
+            $message = $_.Exception.Message
         }
-        throw "the guard let through: $(($c -join ' ') -replace '\x00', '<NUL>')"
+        Assert-True ($null -ne $message) "the guard let through: $shown"
+        Assert-True ($message -match [regex]::Escape($reason)) "the guard refused $shown for the wrong reason: $message"
     }
-    Assert-True ($refused -eq $cases.Count) 'not every unsafe argument list was refused'
     # A quoted WOW_FOREVER_DIR is refused too, even with no -WowDir at all.
     $savedForever = $env:WOW_FOREVER_DIR
     $env:WOW_FOREVER_DIR = $odd.Wow + '"'
