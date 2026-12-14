@@ -12,7 +12,8 @@ unconfirmed source.
 ## Install
 
 1. Copy the `BisChecklist` folder into `_forever_/Interface/AddOns/`, so the path is
-   `_forever_/Interface/AddOns/BisChecklist/BisChecklist.toc`. The folder must be named `BisChecklist`.
+   `_forever_/Interface/AddOns/BisChecklist/BisChecklist.toc`. The folder must be named `BisChecklist`. It carries its
+   own copy of the MIT licence.
 2. Restart the game, or `/reload` if it is running.
 
 It targets the WoW: Forever client (`## Interface: 16001`). It does not load on Classic Era clients.
@@ -23,11 +24,23 @@ It targets the WoW: Forever client (`## Interface: 16001`). It does not load on 
 - `/bis missing` prints what you don't have yet, with sources, to chat.
 
 Statuses: **Equipped**, **In bags**, **In bank**, **Missing**, and **Unknown item** for list entries whose item ID
-isn't known yet. The bank count comes from the game's own item count (`C_Item.GetItemCount` with the bank
-included). An item listed for two slots, such as one trinket for both trinket slots, needs two copies.
+isn't known yet. Bag and bank counts come from the game's item count (`C_Item.GetItemCount`). An item listed for
+two slots, such as one trinket for both trinket slots, needs two copies.
 
 Entries with an unknown or unconfirmed detail show an orange TODO line in the window and in `/bis missing`; hover
 over a row to read the full source and TODO.
+
+## Unverified in game
+
+Nothing here has run in game yet. These assumptions in particular need checking:
+
+- `C_Item.GetItemCount` with `includeBank` counts the bank. ForeverAPI confirms only that the function exists, returns
+  a number, and (per Blizzard's docs) takes that argument.
+- `C_Item.GetItemCount` includes worn copies, as on modern clients. The add-on subtracts worn copies from the bag
+  count; if the game does not include them, an item worn and also carried shows one copy too few.
+- The wand sits in inventory slot 18 (the Wand of Forgotten Wails entry carries a TODO for this).
+- `TooltipDataProcessor` exists on Forever; if not, the add-on runs without tooltip lines.
+- The window layout (`BasicFrameTemplateWithInset`), and the TOC loading on interface 16001.
 
 ## Out of combat only
 

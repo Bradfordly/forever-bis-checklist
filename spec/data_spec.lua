@@ -29,14 +29,17 @@ describe("Data", function()
     end
   end)
 
-  it("has no duplicate or non-positive item IDs", function()
+  it("has no duplicate or non-positive item IDs, except one ID for both ring or both trinket slots", function()
+    local pair = { finger1 = "finger", finger2 = "finger", trinket1 = "trinket", trinket2 = "trinket" }
     local seen = {}
     for _, entry in ipairs(Data.list) do
       local id = entry.itemID
       if id ~= nil then
         assert.is_true(type(id) == "number" and id > 0 and id % 1 == 0, entry.name)
-        assert.is_nil(seen[id], "duplicate item ID " .. tostring(id))
-        seen[id] = true
+        local first = seen[id]
+        assert.is_true(first == nil or (first ~= entry.slot and pair[first] ~= nil
+          and pair[first] == pair[entry.slot]), "duplicate item ID " .. tostring(id))
+        seen[id] = entry.slot
       end
     end
   end)

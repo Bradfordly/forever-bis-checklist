@@ -2,7 +2,10 @@ package.path = "./BisChecklist/?.lua;" .. package.path
 
 local Core = require("Core")
 
-local STUBS = { "GetInventoryItemID", "C_Item", "InCombatLockdown", "TooltipDataProcessor", "Enum", "issecretvalue" }
+local STUBS = {
+  "GetInventoryItemID", "C_Item", "InCombatLockdown", "TooltipDataProcessor", "Enum", "issecretvalue",
+  "geterrorhandler",
+}
 
 -- Loads WowApi.lua the way the game does: with the add-on name and its shared table.
 local function loadApi()
@@ -11,7 +14,17 @@ local function loadApi()
   return chunk("BisChecklist", ns), ns
 end
 
+-- A stand-in game. t.worn maps inventory slot -> item ID; t.counts[id] = { bags = n, bank = n } counts
+-- copies in bags and in the bank only. Like modern clients (assumed, unverified in game), GetItemCount
+-- also counts worn copies. t.counts[id].raw = { carried, withBank } returns those numbers as they are.
 local function stubGame(t)
+  local function worn(id)
+    local n = 0
+    for _, wornID in pairs(t.worn or {}) do
+      if wornID == id then n = n + 1 end
+    end
+    return n
+  end
   _G.GetInventoryItemID = function(unit, slot)
     assert.are.equal("player", unit)
     return t.worn and t.worn[slot]
@@ -19,8 +32,10 @@ local function stubGame(t)
   _G.C_Item = {
     GetItemCount = function(id, includeBank)
       local c = t.counts and t.counts[id] or {}
-      if includeBank then return c.withBank end
-      return c.bags
+      if c.raw then return includeBank and c.raw.withBank or c.raw.carried end
+      local carried = worn(id) + (c.bags or 0)
+      if includeBank then return carried + (c.bank or 0) end
+      return carried
     end,
   }
   _G.InCombatLockdown = function() return t.combat or false end
@@ -68,28 +83,52 @@ describe("WowApi", function()
     end)
 
     it("splits counts into bags and bank", function()
-      stubGame({ counts = { [5] = { bags = 1, withBank = 3 } } })
+      stubGame({ counts = { [5] = { bags = 1, bank = 2 } } })
       local snap = loadApi().Snapshot({ 5 })
       assert.are.equal(1, snap.bags[5])
       assert.are.equal(2, snap.bank[5])
     end)
 
-    it("never reports a negative bank count", function()
-      stubGame({ counts = { [5] = { bags = 2, withBank = 1 } } })
+    it("does not count a worn copy again in bags", function()
+      stubGame({ worn = { [11] = 9 }, counts = { [9] = { bags = 1, bank = 1 } } })
+      local snap = loadApi().Snapshot({ 9 })
+      assert.are.equal(1, snap.equipped[9])
+      assert.are.equal(1, snap.bags[9])
+      assert.are.equal(1, snap.bank[9])
+    end)
+
+    it("one worn ring listed for both ring slots fills ring 1 only", function()
+      stubGame({ worn = { [11] = 9 } })
+      local list = {
+        { slot = "finger1", name = "R", itemID = 9, source = "x" },
+        { slot = "finger2", name = "R", itemID = 9, source = "x" },
+      }
+      local snap = loadApi().Snapshot({ 9 })
+      local rows = Core.Rows(list, snap)
+      assert.are.equal(Core.EQUIPPED, rows[1].status)
+      assert.are.equal(Core.MISSING, rows[2].status)
+      local missing = Core.Missing(list, snap)
+      assert.are.equal(1, #missing)
+      assert.are.equal("finger2", missing[1].entry.slot)
+    end)
+
+    it("never reports a negative count", function()
+      stubGame({ worn = { [11] = 5, [12] = 5 }, counts = { [5] = { raw = { carried = 1, withBank = 0 } } } })
       local snap = loadApi().Snapshot({ 5 })
-      assert.are.equal(2, snap.bags[5])
+      assert.are.equal(0, snap.bags[5])
       assert.are.equal(0, snap.bank[5])
     end)
 
     it("treats nil counts as zero", function()
       stubGame({})
+      _G.C_Item.GetItemCount = function() return nil end
       local snap = loadApi().Snapshot({ 5 })
       assert.are.equal(0, snap.bags[5])
       assert.are.equal(0, snap.bank[5])
     end)
 
     it("feeds Core: a bank copy reads as in bank", function()
-      stubGame({ counts = { [5] = { bags = 0, withBank = 1 } } })
+      stubGame({ counts = { [5] = { bank = 1 } } })
       local list = { { slot = "head", name = "H", itemID = 5, source = "x" } }
       local rows = Core.Rows(list, loadApi().Snapshot({ 5 }))
       assert.are.equal(Core.BANK, rows[1].status)
@@ -134,20 +173,25 @@ describe("WowApi", function()
     it("skips secret values and missing data", function()
       stubGame({})
       stubTooltips()
-      _G.issecretvalue = function(v) return v == 42 end
+      local secretData = {}
+      _G.issecretvalue = function(v) return v == 42 or v == secretData end
       local called = false
       loadApi().HookItemTooltips(function() called = true end)
       postCall({}, { id = 42 })
+      postCall({}, secretData)
       postCall({}, nil)
       postCall({}, { id = "x" })
       assert.is_false(called)
     end)
 
-    it("swallows errors from the callback", function()
+    it("hands callback errors to the error handler instead of raising them", function()
       stubGame({})
       stubTooltips()
+      local reported
+      _G.geterrorhandler = function() return function(err) reported = err end end
       loadApi().HookItemTooltips(function() error("boom") end)
       assert.has_no.errors(function() postCall({}, { id = 42 }) end)
+      assert.matches("boom", reported)
     end)
   end)
 end)

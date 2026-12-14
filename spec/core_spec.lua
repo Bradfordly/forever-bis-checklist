@@ -46,8 +46,8 @@ end)
 describe("Core.Status", function()
   local entry = { slot = "head", name = "Test Hood", itemID = 101, source = "Boss A" }
 
-  it("is equipped when the item is worn, even if bags also count it", function()
-    local s = snapshot({ equipped = { [101] = true }, bags = { [101] = 1 } })
+  it("is equipped when the item is worn", function()
+    local s = snapshot({ equipped = { [101] = true } })
     assert.are.equal(Core.EQUIPPED, Core.Status(entry, s))
   end)
 
@@ -294,6 +294,15 @@ describe("Core.Validate item IDs", function()
       { slot = "finger1", name = "R", itemID = 8, source = "s" },
       { slot = "finger2", name = "R", itemID = 8, source = "s" },
     }))
+  end)
+
+  it("rejects one ID listed twice for the same ring or trinket slot", function()
+    local problems = Core.Validate({
+      { slot = "trinket1", name = "T", itemID = 7, source = "s" },
+      { slot = "trinket1", name = "T", itemID = 7, source = "s" },
+    })
+    assert.are.equal(1, #problems)
+    assert.matches("duplicate item ID 7", problems[1])
   end)
 
   it("rejects the same ID in unrelated slots", function()

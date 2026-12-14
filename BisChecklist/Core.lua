@@ -4,7 +4,8 @@
 -- A snapshot describes what the player has:
 --   { equipped = { [itemID] = count }, bags = { [itemID] = count }, bank = { [itemID] = count } }
 -- (true in equipped counts as one copy.)
--- WowApi.lua builds one in game; tests build them by hand.
+-- WowApi.lua builds one in game; tests build them by hand. Snapshot counts never overlap:
+-- a worn copy is in equipped only, not also in bags.
 
 local _, ns = ...
 
@@ -33,7 +34,7 @@ Core.SLOTS = {
   { key = "trinket1", label = "Trinket 1", invSlot = 13 },
   { key = "trinket2", label = "Trinket 2", invSlot = 14 },
   { key = "mainhand", label = "Main hand", invSlot = 16 }, -- a two-handed staff: no off-hand slot
-  { key = "ranged",   label = "Wand",      invSlot = 18 },
+  { key = "ranged",   label = "Wand",      invSlot = 18 }, -- unverified in game: the wand slot on Forever
 }
 
 local slotIndex = {}
@@ -216,7 +217,7 @@ function Core.Validate(list)
       local first = firstSlotByID[entry.itemID]
       if first == nil then
         firstSlotByID[entry.itemID] = entry.slot
-      elseif not (PAIR[first] and PAIR[first] == PAIR[entry.slot]) then
+      elseif first == entry.slot or not (PAIR[first] and PAIR[first] == PAIR[entry.slot]) then
         add(i, "duplicate item ID " .. entry.itemID .. " (also in " .. first .. ")")
       end
     end
