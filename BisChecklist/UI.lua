@@ -1,11 +1,13 @@
--- The /bis window and the tooltip line. Out of combat only: it registers no combat events,
--- will not open in combat, and closes itself if combat starts while it is open.
+-- The /bis window and the tooltip line. Out of combat only: /bis will not open in combat, the window
+-- closes the moment combat starts (PLAYER_REGEN_DISABLED), and nothing refreshes or adds tooltip lines
+-- in combat.
 
 local _, ns = ...
 local Core, Data, Api = ns.Core, ns.Data, ns.Api
 
-local ROW_HEIGHT = 30
+local ROW_HEIGHT = 40
 local WIDTH = 660
+local TODO_COLOR = "ffff8040"
 
 local STATUS_COLOR = {
   [Core.EQUIPPED] = "ff40ff40",
@@ -20,6 +22,20 @@ local function colored(status)
 end
 
 local frame, header, rows
+
+local function showRowTooltip(self)
+  local e = self.entry
+  if not e or Api.InCombat() then return end
+  GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+  GameTooltip:AddLine(e.name, 1, 1, 1)
+  GameTooltip:AddLine(e.source or "Source unknown", 0.8, 0.8, 0.8, true)
+  if e.todo then GameTooltip:AddLine("TODO: " .. e.todo, 1, 0.5, 0.25, true) end
+  GameTooltip:Show()
+end
+
+local function hideRowTooltip()
+  GameTooltip:Hide()
+end
 
 local function buildFrame()
   local rowCount = #Data.list
@@ -44,39 +60,49 @@ local function buildFrame()
   rows = {}
   for i = 1, rowCount do
     local top = -52 - (i - 1) * ROW_HEIGHT
-    local r = {}
-    r.slot = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    r.slot:SetPoint("TOPLEFT", 14, top)
+    -- An invisible frame over the row shows the full source and TODO on hover.
+    local r = CreateFrame("Frame", nil, frame)
+    r:SetPoint("TOPLEFT", 10, top + 2)
+    r:SetSize(WIDTH - 20, ROW_HEIGHT)
+    r:EnableMouse(true)
+    r:SetScript("OnEnter", showRowTooltip)
+    r:SetScript("OnLeave", hideRowTooltip)
+
+    r.slot = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    r.slot:SetPoint("TOPLEFT", 4, -2)
     r.slot:SetWidth(80)
     r.slot:SetJustifyH("LEFT")
-    r.name = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    r.name:SetPoint("TOPLEFT", 98, top)
+    r.name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    r.name:SetPoint("TOPLEFT", 88, -2)
     r.name:SetWidth(430)
     r.name:SetJustifyH("LEFT")
-    r.status = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    r.status:SetPoint("TOPRIGHT", -14, top)
+    r.status = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    r.status:SetPoint("TOPRIGHT", -4, -2)
     r.status:SetJustifyH("RIGHT")
-    r.source = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    r.source:SetPoint("TOPLEFT", 98, top - 12)
+    -- TODO on its own line, above the source, so it is never cut off by a long source.
+    r.todo = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    r.todo:SetPoint("TOPLEFT", 88, -14)
+    r.todo:SetWidth(WIDTH - 112)
+    r.todo:SetJustifyH("LEFT")
+    r.todo:SetWordWrap(false)
+    r.source = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    r.source:SetPoint("TOPLEFT", 88, -26)
     r.source:SetWidth(WIDTH - 112)
     r.source:SetJustifyH("LEFT")
     r.source:SetWordWrap(false)
     rows[i] = r
   end
 
-  local elapsed = 0
-  frame:SetScript("OnUpdate", function(self, dt)
-    elapsed = elapsed + dt
-    if elapsed < 0.5 then return end
-    elapsed = 0
-    if Api.InCombat() then self:Hide() end
-  end)
-
-  -- Bag and equipment changes refresh the window only while it is open, and never in combat.
-  frame:SetScript("OnEvent", function()
-    if not Api.InCombat() then ns.Refresh() end
+  -- Combat starting closes the window at once. The other two events refresh it while it is open.
+  frame:SetScript("OnEvent", function(self, event)
+    if event == "PLAYER_REGEN_DISABLED" or Api.InCombat() then
+      self:Hide()
+    else
+      ns.Refresh()
+    end
   end)
   frame:SetScript("OnShow", function(self)
+    self:RegisterEvent("PLAYER_REGEN_DISABLED")
     self:RegisterEvent("BAG_UPDATE_DELAYED")
     self:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
     ns.Refresh()
@@ -95,12 +121,12 @@ function ns.Refresh()
     sum.owned, sum.total, sum.missing, sum.unknown))
   for i, row in ipairs(Core.Rows(Data.list, snap)) do
     local r, e = rows[i], row.entry
+    r.entry = e
     r.slot:SetText(row.slotLabel)
     r.name:SetText(e.name)
     r.status:SetText(colored(row.status))
-    local source = e.source or ""
-    if e.todo then source = source .. (source ~= "" and "  " or "") .. "|cffff8040TODO: " .. e.todo .. "|r" end
-    r.source:SetText(source)
+    r.todo:SetText(e.todo and ("|c" .. TODO_COLOR .. "TODO: " .. e.todo .. "|r") or "")
+    r.source:SetText(e.source or "Source unknown")
   end
 end
 
@@ -111,7 +137,9 @@ local function printMissing()
     return
   end
   for _, row in ipairs(missing) do
-    Api.Print(("%s: %s (%s)"):format(row.slotLabel, row.entry.name, row.entry.source or "source unknown"))
+    local e = row.entry
+    Api.Print(("%s: %s (%s)"):format(row.slotLabel, e.name, e.source or "source unknown"))
+    if e.todo then Api.Print("  |c" .. TODO_COLOR .. "TODO: " .. e.todo .. "|r") end
   end
 end
 

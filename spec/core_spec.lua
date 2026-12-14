@@ -212,6 +212,102 @@ describe("Core has no WoW globals", function()
     if setfenv then setfenv(chunk, env) else chunk = assert(load(string.dump(chunk), "Core", "b", env)) end
     local mod = chunk()
     assert.is_table(mod)
-    mod.Rows({ { slot = "head", name = "A", itemID = 1, source = "x" } }, nil)
+    local list = {
+      { slot = "head", name = "A", itemID = 1, source = "x" },
+      { slot = "trinket1", name = "T", itemID = 2, source = "x" },
+      { slot = "trinket2", name = "T", itemID = 2, source = "x" },
+      { slot = "neck", name = "N", todo = "unknown" },
+      "not a table",
+    }
+    local snap = { equipped = { [1] = 1 }, bags = { [2] = 1 }, bank = {} }
+    local clean = { list[1], list[2], list[3], list[4] }
+    mod.Rows(clean, nil)
+    mod.Missing(clean, snap)
+    mod.Summary(clean, snap)
+    mod.ItemIDs(clean)
+    mod.TooltipLine(mod.IndexByItemID(clean)[2])
+    mod.Validate(list)
+  end)
+end)
+
+describe("shared item IDs", function()
+  local list = {
+    { slot = "trinket1", name = "Seal", itemID = 7, source = "x" },
+    { slot = "trinket2", name = "Seal", itemID = 7, source = "x" },
+  }
+
+  it("needs one copy per entry: one copy fills one slot", function()
+    local rows = Core.Rows(list, snapshot({ equipped = { [7] = 1 } }))
+    assert.are.equal(Core.EQUIPPED, rows[1].status)
+    assert.are.equal(Core.MISSING, rows[2].status)
+    assert.are.same({ total = 2, owned = 1, missing = 1, unknown = 0 },
+      Core.Summary(list, snapshot({ bags = { [7] = 1 } })))
+  end)
+
+  it("uses equipped copies first, then bags, then bank", function()
+    local rows = Core.Rows(list, snapshot({ equipped = { [7] = 1 }, bank = { [7] = 3 } }))
+    assert.are.equal(Core.EQUIPPED, rows[1].status)
+    assert.are.equal(Core.BANK, rows[2].status)
+    rows = Core.Rows(list, snapshot({ bags = { [7] = 2 } }))
+    assert.are.equal(Core.BAGS, rows[1].status)
+    assert.are.equal(Core.BAGS, rows[2].status)
+  end)
+
+  it("lists only the uncovered entry as missing", function()
+    local missing = Core.Missing(list, snapshot({ equipped = { [7] = true } }))
+    assert.are.equal(1, #missing)
+    assert.are.equal("trinket2", missing[1].entry.slot)
+  end)
+
+  it("gives Status of a single entry from the whole snapshot", function()
+    assert.are.equal(Core.EQUIPPED, Core.Status(list[2], snapshot({ equipped = { [7] = 1 } })))
+  end)
+end)
+
+describe("Core.Rows with an unknown slot key", function()
+  it("keeps the row, labels it with the key and sorts it last", function()
+    local rows = Core.Rows({
+      { slot = "tabard", name = "Odd", itemID = 9, source = "x" },
+      { slot = "head", name = "Hood", itemID = 1, source = "x" },
+    }, snapshot({}))
+    assert.are.equal("head", rows[1].entry.slot)
+    assert.are.equal("tabard", rows[2].slotLabel)
+    assert.are.equal(Core.MISSING, rows[2].status)
+  end)
+end)
+
+describe("Core.Validate item IDs", function()
+  it("rejects non-positive and fractional IDs", function()
+    local problems = Core.Validate({
+      { slot = "head", name = "A", itemID = 0, source = "s" },
+      { slot = "neck", name = "B", itemID = -5, source = "s" },
+      { slot = "back", name = "C", itemID = 1.5, source = "s" },
+    })
+    assert.are.equal(3, #problems)
+    for _, p in ipairs(problems) do assert.matches("positive whole number", p) end
+  end)
+
+  it("allows one ID in both ring or both trinket slots", function()
+    assert.are.same({}, Core.Validate({
+      { slot = "trinket1", name = "T", itemID = 7, source = "s" },
+      { slot = "trinket2", name = "T", itemID = 7, source = "s" },
+      { slot = "finger1", name = "R", itemID = 8, source = "s" },
+      { slot = "finger2", name = "R", itemID = 8, source = "s" },
+    }))
+  end)
+
+  it("rejects the same ID in unrelated slots", function()
+    local problems = Core.Validate({
+      { slot = "head", name = "A", itemID = 7, source = "s" },
+      { slot = "trinket1", name = "A", itemID = 7, source = "s" },
+    })
+    assert.are.equal(1, #problems)
+    assert.matches("duplicate item ID 7", problems[1])
+  end)
+
+  it("reports a non-table entry instead of throwing", function()
+    local problems = Core.Validate({ "oops", 42 })
+    assert.are.equal(2, #problems)
+    assert.matches("not a table", problems[1])
   end)
 end)

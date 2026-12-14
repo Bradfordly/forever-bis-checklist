@@ -23,20 +23,21 @@ describe("Data", function()
     end
   end)
 
-  it("gives every entry with an item ID a source or a TODO", function()
+  it("gives every entry a source or a TODO", function()
     for _, entry in ipairs(Data.list) do
       assert.is_truthy(entry.source or entry.todo, entry.name)
     end
   end)
 
-  it("marks the known gaps with a TODO", function()
-    local todo = {}
+  it("has no duplicate or non-positive item IDs", function()
+    local seen = {}
     for _, entry in ipairs(Data.list) do
-      if entry.todo then todo[entry.name] = true end
+      local id = entry.itemID
+      if id ~= nil then
+        assert.is_true(type(id) == "number" and id > 0 and id % 1 == 0, entry.name)
+        assert.is_nil(seen[id], "duplicate item ID " .. tostring(id))
+        seen[id] = true
+      end
     end
-    assert.is_true(todo["King's Covenant"])
-    assert.is_true(todo["Warden's Signet of Brilliance"])
-    assert.is_true(todo["Weakness Analyzer"])
-    assert.is_true(todo["Demonheart Gloves"])
   end)
 end)

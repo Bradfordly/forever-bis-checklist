@@ -28,19 +28,22 @@ included).
 
 ## Out of combat only
 
-The add-on registers no combat events. `/bis` refuses to open in combat, the window closes itself if combat
-starts, and tooltip lines are not added in combat.
+`/bis` refuses to open in combat. While the window is open it listens for the start of combat
+(`PLAYER_REGEN_DISABLED`) and closes at once; it listens to no other combat events and stops listening when it
+closes. Nothing refreshes, and no tooltip lines are added, in combat.
 
 ## Development
 
 `BisChecklist/Core.lua` (slots, ownership status, what is missing) and `BisChecklist/Data.lua` are plain Lua with
 no WoW globals. `WowApi.lua` wraps the few game functions used, and `UI.lua` is the window and slash command.
 
-Tests use [busted](https://lunarmodules.github.io/busted/) on Lua 5.1 and run in GitHub Actions on every pull
+Tests use [busted](https://lunarmodules.github.io/busted/) and lint uses [luacheck](https://github.com/lunarmodules/luacheck), on Lua 5.1; both run in GitHub Actions on every pull
 request. To run them locally:
 
 ```sh
-luarocks --lua-version 5.1 install busted
+luarocks --lua-version 5.1 install busted 2.3.0-1
+luarocks --lua-version 5.1 install luacheck 1.2.0-1
+luacheck BisChecklist spec
 busted spec
 ```
 

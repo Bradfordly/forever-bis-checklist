@@ -13,11 +13,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      # WoW runs Lua 5.1, so the core is tested on 5.1.
-      - uses: leafo/gh-actions-lua@v13
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # WoW runs Lua 5.1, so the add-on is tested on 5.1.
+      - uses: leafo/gh-actions-lua@32909a2dea0a48c433aec79e7fcd31b4cd55800f # v13
         with:
           luaVersion: "5.1"
-      - uses: leafo/gh-actions-luarocks@v6
-      - run: luarocks install busted
+      - uses: leafo/gh-actions-luarocks@1c4a92caecc8f6850f673cbadfd57b3e555417ce # v6
+      - run: luarocks install busted 2.3.0-1
+      - run: luarocks install luacheck 1.2.0-1
+      - run: luacheck BisChecklist spec
       - run: busted --verbose spec

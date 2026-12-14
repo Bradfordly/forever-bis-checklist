@@ -2,7 +2,8 @@
 -- Uses no WoW globals, so it runs (and is tested) outside the game.
 --
 -- A snapshot describes what the player has:
---   { equipped = { [itemID] = true }, bags = { [itemID] = count }, bank = { [itemID] = count } }
+--   { equipped = { [itemID] = count }, bags = { [itemID] = count }, bank = { [itemID] = count } }
+-- (true in equipped counts as one copy.)
 -- WowApi.lua builds one in game; tests build them by hand.
 
 local _, ns = ...
@@ -59,19 +60,46 @@ function Core.IsOwned(status)
   return status == Core.EQUIPPED or status == Core.BAGS or status == Core.BANK
 end
 
+-- How many copies a snapshot map holds: a count, or true for one (an older equipped set).
 local function count(map, id)
   local n = map and map[id]
+  if n == true then return 1 end
   return type(n) == "number" and n or 0
 end
 
-function Core.Status(entry, snapshot)
-  local id = entry.itemID
-  if type(id) ~= "number" then return Core.UNKNOWN end
+local PLACES = { Core.EQUIPPED, Core.BAGS, Core.BANK }
+
+-- Hands out the player's copies of each item to rows one at a time, equipped copies first,
+-- so two entries with the same item ID (one trinket for both trinket slots) need two copies.
+local function newAllocator(snapshot)
   snapshot = snapshot or {}
-  if snapshot.equipped and snapshot.equipped[id] then return Core.EQUIPPED end
-  if count(snapshot.bags, id) > 0 then return Core.BAGS end
-  if count(snapshot.bank, id) > 0 then return Core.BANK end
-  return Core.MISSING
+  local pools = {}
+  return function(entry)
+    local id = entry.itemID
+    if type(id) ~= "number" then return Core.UNKNOWN end
+    local pool = pools[id]
+    if not pool then
+      pool = {
+        [Core.EQUIPPED] = count(snapshot.equipped, id),
+        [Core.BAGS] = count(snapshot.bags, id),
+        [Core.BANK] = count(snapshot.bank, id),
+      }
+      pools[id] = pool
+    end
+    for _, place in ipairs(PLACES) do
+      if pool[place] > 0 then
+        pool[place] = pool[place] - 1
+        return place
+      end
+    end
+    return Core.MISSING
+  end
+end
+
+-- Status of one entry on its own. Core.Rows is the one to use for a whole list,
+-- because it shares copies between entries with the same item ID.
+function Core.Status(entry, snapshot)
+  return newAllocator(snapshot)(entry)
 end
 
 local function sortedEntries(list)
@@ -89,12 +117,13 @@ end
 -- One row per entry in slot order: { entry, slotLabel, status }.
 function Core.Rows(list, snapshot)
   local rows = {}
+  local allocate = newAllocator(snapshot)
   for i, item in ipairs(sortedEntries(list)) do
     local slot = Core.GetSlot(item.entry.slot)
     rows[i] = {
       entry = item.entry,
       slotLabel = slot and slot.label or tostring(item.entry.slot),
-      status = Core.Status(item.entry, snapshot),
+      status = allocate(item.entry),
     }
   end
   return rows
@@ -162,21 +191,34 @@ function Core.TooltipLine(indexed)
   return "Best in slot: " .. table.concat(labels, ", ")
 end
 
+-- Slots that may share one item ID: a player can wear two copies of a ring or trinket.
+local PAIR = { finger1 = "finger", finger2 = "finger", trinket1 = "trinket", trinket2 = "trinket" }
+
 -- Returns a list of problem strings; empty when the list is fine.
 function Core.Validate(list)
   local problems = {}
+  local firstSlotByID = {}
   local function add(i, msg) problems[#problems + 1] = "entry " .. i .. ": " .. msg end
   for i, entry in ipairs(list) do
-    if not Core.GetSlot(entry.slot) then
+    if type(entry) ~= "table" then
+      add(i, "not a table")
+    elseif not Core.GetSlot(entry.slot) then
       add(i, "unknown slot " .. tostring(entry.slot))
     elseif type(entry.name) ~= "string" or entry.name == "" then
       add(i, "no name")
     elseif entry.itemID == nil then
       if type(entry.todo) ~= "string" then add(i, "no item ID and no TODO") end
-    elseif type(entry.itemID) ~= "number" then
-      add(i, "item ID must be a number")
+    elseif type(entry.itemID) ~= "number" or entry.itemID <= 0 or entry.itemID % 1 ~= 0 then
+      add(i, "item ID must be a positive whole number")
     elseif type(entry.source) ~= "string" and type(entry.todo) ~= "string" then
       add(i, "no source and no TODO")
+    else
+      local first = firstSlotByID[entry.itemID]
+      if first == nil then
+        firstSlotByID[entry.itemID] = entry.slot
+      elseif not (PAIR[first] and PAIR[first] == PAIR[entry.slot]) then
+        add(i, "duplicate item ID " .. entry.itemID .. " (also in " .. first .. ")")
+      end
     end
   end
   return problems
