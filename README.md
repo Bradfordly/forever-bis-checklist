@@ -11,38 +11,56 @@ unconfirmed source.
 
 ## Install
 
-From a checkout of this repository, in Windows PowerShell or a command prompt:
+From a checkout of this repository, in a normal (not administrator) Windows PowerShell or Command Prompt:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\install.ps1
 ```
 
 This mirrors `BisChecklist\` into `_forever_\Interface\AddOns\BisChecklist`: it copies new and changed files, removes
-files that are no longer in the repository, and prints the source, the target, the commit installed and every file
-copied or removed. It writes nothing outside that one folder, never touches `WTF\` or game files, and never starts
-the game, elevates or downloads anything.
+files that are no longer in the repository, and prints the source, the target, the commit installed (marked
+"modified" if `BisChecklist\` has local changes) and every file copied or removed. Apart from creating `Interface`
+and `Interface\AddOns` on a fresh client, it writes nothing outside the add-on folder. It never touches `WTF\` or game
+files, never starts the game, elevates or downloads anything, and refuses to run as administrator.
 
 - **Game folder.** By default the script uses `C:\Program Files (x86)\World of Warcraft\_forever_`. If the game is
-  elsewhere, set `WOW_FOREVER_DIR` to the `_forever_` folder itself (not `World of Warcraft`), or pass `-WowDir`,
-  which takes precedence:
+  elsewhere, give the full path of the `_forever_` folder itself (not `World of Warcraft`), either in the
+  `WOW_FOREVER_DIR` environment variable or with `-WowDir`, which takes precedence. In PowerShell:
 
   ```powershell
   $env:WOW_FOREVER_DIR = 'D:\Games\World of Warcraft\_forever_'
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -WowDir 'D:\Games\World of Warcraft\_forever_'
+  powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\install.ps1
   ```
 
-  If the folder does not exist the script stops; it does not search for the game.
+  Or, in PowerShell or a Command Prompt:
+
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\install.ps1 -WowDir "D:\Games\World of Warcraft\_forever_"
+  ```
+
+  The path must start with a drive letter and end in `_forever_`, on a local drive, with no junction or symbolic
+  link anywhere on it. If the folder does not exist the script stops; it does not search for the game.
 - **Dry run.** Add `-WhatIf` to see what would be copied or removed without changing anything.
-- **Permissions.** Folders under Program Files may need administrator rights. If the write is refused the script
-  stops with the error (exit code 2); run it from an elevated PowerShell, or give your user write access to
-  `Interface\AddOns` once.
+- **Permissions.** Folders under Program Files are not writable by normal users, and the script will not run as
+  administrator. If the write is refused, once, from an administrator Command Prompt, create the add-on folder and
+  give your user write access to it, then run the script again as yourself:
+
+  ```bat
+  mkdir "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\BisChecklist"
+  icacls "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\BisChecklist" /grant "%USERNAME%:(OI)(CI)M"
+  ```
 - **Loading the change.** Changed Lua files load on `/reload`; a new file or a TOC change needs a client restart.
 
-Exit codes: 0 installed or already up to date, 1 refused (folder missing, bad path, no TOC), 2 the write failed.
+Exit codes: 0 installed or nothing to do; 1 refused (bad or missing folder, a link on the path, an incomplete
+source, run as administrator); 2 failed while reading or writing. After a 2 the message says whether anything was
+changed; if the add-on may be partly updated, fix the cause and run the script again.
 
-To install by hand instead, copy the `BisChecklist` folder into `_forever_/Interface/AddOns/`, so the path is
-`_forever_/Interface/AddOns/BisChecklist/BisChecklist.toc`. The folder must be named `BisChecklist`. It carries its
-own copy of the MIT licence.
+To install by hand instead:
+
+1. Copy the `BisChecklist` folder into `_forever_/Interface/AddOns/`, so the path is
+   `_forever_/Interface/AddOns/BisChecklist/BisChecklist.toc`. The folder must be named `BisChecklist`. It carries its
+   own copy of the MIT licence.
+2. Restart the game, or `/reload` if it is running.
 
 It targets the WoW: Forever client (`## Interface: 16001`); the script warns if the TOC does not list it. It does not
 load on Classic Era clients.
@@ -100,7 +118,7 @@ The install script's tests are a plain Windows PowerShell 5.1 script (no Pester 
 `_forever_` folders in `%TEMP%`; CI runs them on `windows-latest`:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-install.ps1
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\test-install.ps1
 ```
 
 ## Licence

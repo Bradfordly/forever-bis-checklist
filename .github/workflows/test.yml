@@ -34,5 +34,5 @@ jobs:
         with:
           persist-credentials: false
       # Windows PowerShell 5.1, the shell the install script is written for.
-      - run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-install.ps1
+      - run: powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\test-install.ps1
         shell: cmd

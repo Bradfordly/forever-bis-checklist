@@ -4,11 +4,12 @@
 
 .DESCRIPTION
     Plain Windows PowerShell 5.1, no Pester needed. Each case copies install.ps1 and the add-on into a throwaway
-    checkout under %TEMP%, runs the script in a child process the way an agent does, and checks the exit code,
-    the output and the files on disk. Exits 0 when every case passes, 1 otherwise.
+    checkout under %TEMP%, points the script's default game folder at a fake _forever_ folder there, runs it in a
+    child process the way an agent does, and checks the exit code, the output and the files on disk. Exits 0 when
+    every case passes, 1 otherwise.
 
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-install.ps1
+    powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\test-install.ps1
 #>
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
@@ -18,20 +19,36 @@ $installScript = Join-Path $PSScriptRoot 'install.ps1'
 $addonSource = Join-Path $repoRoot 'BisChecklist'
 $script:failures = 0
 $script:passes = 0
+$script:skips = 0
+
+$principal = New-Object System.Security.Principal.WindowsPrincipal([System.Security.Principal.WindowsIdentity]::GetCurrent())
+$isElevated = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+$gitAvailable = [bool](Get-Command git -ErrorAction SilentlyContinue)
+
+# --- Sandbox --------------------------------------------------------------------------------------------
+
+function Copy-Checkout([string]$Repo, [string]$DefaultWowDir) {
+    [void](New-Item -ItemType Directory -Path (Join-Path $Repo 'scripts') -Force)
+    $text = [System.IO.File]::ReadAllText($installScript)
+    # Point the default game folder into the sandbox, so no test can ever reach a real install.
+    $line = '$DefaultWowDir = ''C:\Program Files (x86)\World of Warcraft\_forever_'''
+    if (-not $text.Contains($line)) { throw 'install.ps1 no longer has the expected $DefaultWowDir line' }
+    $text = $text.Replace($line, "`$DefaultWowDir = '$($DefaultWowDir -replace "'", "''")'")
+    [System.IO.File]::WriteAllText((Join-Path $Repo 'scripts\install.ps1'), $text, (New-Object System.Text.UTF8Encoding($true)))
+    Copy-Item -LiteralPath $addonSource -Destination (Join-Path $Repo 'BisChecklist') -Recurse
+}
 
 function New-Sandbox {
     $root = Join-Path ([System.IO.Path]::GetTempPath()) ('bis-install-test-' + [guid]::NewGuid().ToString('N'))
     $repo = Join-Path $root 'repo'
     $wow = Join-Path $root 'World of Warcraft\_forever_'
-    [void](New-Item -ItemType Directory -Path (Join-Path $repo 'scripts'))
-    Copy-Item -LiteralPath $installScript -Destination (Join-Path $repo 'scripts\install.ps1')
-    Copy-Item -LiteralPath $addonSource -Destination (Join-Path $repo 'BisChecklist') -Recurse
     [void](New-Item -ItemType Directory -Path $wow)
+    Copy-Checkout $repo $wow
     # Stand-ins for things the installer must never touch.
     [void](New-Item -ItemType Directory -Path (Join-Path $wow 'WTF'))
     Set-Content -LiteralPath (Join-Path $wow 'WTF\Config.wtf') -Value 'SET test "1"'
     Set-Content -LiteralPath (Join-Path $wow 'WowClassic.exe') -Value 'not a game'
-    return @{
+    return New-Object PSObject -Property @{
         Root = $root
         Repo = $repo
         Script = (Join-Path $repo 'scripts\install.ps1')
@@ -41,36 +58,104 @@ function New-Sandbox {
     }
 }
 
+function Test-ReparsePoint([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return $false }
+    return (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+}
+
+# Every entry under a folder, without following junctions. Yields "rel\" for folders, "rel -> link" for links
+# and "rel <hash>" for files.
+function Get-Entries([string]$Root) {
+    $out = New-Object System.Collections.Generic.List[string]
+    if (-not [System.IO.Directory]::Exists($Root)) { return $out }
+    $pending = New-Object System.Collections.Generic.Stack[string]
+    $pending.Push($Root)
+    while ($pending.Count -gt 0) {
+        $dir = $pending.Pop()
+        foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($dir)) {
+            $rel = $entry.Substring($Root.Length + 1)
+            if (Test-ReparsePoint $entry) {
+                $out.Add("$rel -> link")
+            } elseif ([System.IO.Directory]::Exists($entry)) {
+                $out.Add("$rel\")
+                $pending.Push($entry)
+            } else {
+                $bytes = [System.IO.File]::ReadAllBytes($entry)
+                $sha = [System.Security.Cryptography.SHA256]::Create()
+                $out.Add("$rel $([System.BitConverter]::ToString($sha.ComputeHash($bytes)))")
+                $sha.Dispose()
+            }
+        }
+    }
+    return $out
+}
+
+function Get-Snapshot([string]$Root) {
+    return ((Get-Entries $Root | Sort-Object) -join "`n")
+}
+
+# _forever_ outside the add-on folder. Interface\ and Interface\AddOns\ are left out because the installer may
+# create them on a fresh client.
+function Get-OutsideSnapshot($Box) {
+    # Links there are set up by the tests themselves.
+    $skip = @('Interface\', 'Interface\AddOns\', 'Interface -> link', 'Interface\AddOns -> link')
+    $prefix = 'Interface\AddOns\BisChecklist'
+    $lines = Get-Entries $Box.Wow | Where-Object {
+        $skip -notcontains $_ -and -not ($_.StartsWith("$prefix\") -or $_.StartsWith("$prefix "))
+    }
+    return (($lines | Sort-Object) -join "`n")
+}
+
+function Remove-Links([string]$Root) {
+    if (-not [System.IO.Directory]::Exists($Root)) { return }
+    foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($Root)) {
+        if (Test-ReparsePoint $entry) {
+            # Unlinks the junction itself, never what it points at.
+            [System.IO.Directory]::Delete($entry, $false)
+        } elseif ([System.IO.Directory]::Exists($entry)) {
+            Remove-Links $entry
+        }
+    }
+}
+
 function Remove-Sandbox($Box) {
-    # Unlink junctions first so the recursive delete cannot follow them.
-    Get-ChildItem -LiteralPath $Box.Root -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue |
-        ForEach-Object { cmd /c rmdir "$($_.FullName)" | Out-Null }
+    Remove-Links $Box.Root
+    Get-ChildItem -LiteralPath $Box.Root -Recurse -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.Attributes = 'Normal' }
     Remove-Item -LiteralPath $Box.Root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-function Invoke-Install($Box, [string[]]$Arguments) {
+function New-Junction([string]$Link, [string]$To) {
+    [void](New-Item -ItemType Junction -Path $Link -Value $To)
+    Assert-True (Test-ReparsePoint $Link) "junction was not created at $Link"
+}
+
+# --- Running the script ---------------------------------------------------------------------------------
+
+function Invoke-Install($Box, [string[]]$Arguments, [string]$InputText = $null, [string]$ScriptPath = $null,
+                        [switch]$NoAllowElevated) {
+    if (-not $ScriptPath) { $ScriptPath = $Box.Script }
+    $all = @($Arguments)
+    if ($isElevated -and -not $NoAllowElevated) { $all += '-AllowElevated' }
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $lines = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Box.Script @Arguments 2>&1 |
-            ForEach-Object { [string]$_ }
+        if ($InputText) {
+            $lines = $InputText | & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $ScriptPath @all 2>&1 |
+                ForEach-Object { [string]$_ }
+        } else {
+            $lines = & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $ScriptPath @all 2>&1 |
+                ForEach-Object { [string]$_ }
+        }
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $old
     }
-    return @{ Code = $code; Output = ($lines -join "`n") }
+    return New-Object PSObject -Property @{ Code = $code; Output = (@($lines) -join "`n") }
 }
 
-# Relative path and hash of every file under a folder, for comparing two trees.
-function Get-Snapshot([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return '' }
-    $full = (Resolve-Path -LiteralPath $Path).ProviderPath
-    $items = Get-ChildItem -LiteralPath $full -Recurse -Force | Sort-Object FullName | ForEach-Object {
-        $rel = $_.FullName.Substring($full.Length + 1)
-        if ($_.PSIsContainer) { "$rel\" } else { "$rel $((Get-FileHash -LiteralPath $_.FullName).Hash)" }
-    }
-    return ($items -join "`n")
-}
+# --- Assertions -----------------------------------------------------------------------------------------
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw "Assertion failed: $Message" }
@@ -78,21 +163,38 @@ function Assert-True([bool]$Condition, [string]$Message) {
 
 function Assert-Code($Result, [int]$Expected) {
     Assert-True ($Result.Code -eq $Expected) "exit code $($Result.Code), expected $Expected. Output:`n$($Result.Output)"
+    # Every failure must be a clear message, never a raw PowerShell error record.
+    Assert-True ($Result.Output -notmatch 'CategoryInfo|FullyQualifiedErrorId|At line:') "raw error in output:`n$($Result.Output)"
 }
 
 function Assert-Output($Result, [string]$Pattern) {
     Assert-True ($Result.Output -match $Pattern) "output does not match '$Pattern'. Output:`n$($Result.Output)"
 }
 
-function Assert-Untouched($Box) {
-    Assert-True ((Get-Content -LiteralPath (Join-Path $Box.Wow 'WTF\Config.wtf')) -eq 'SET test "1"') 'WTF was changed'
-    Assert-True ((Get-Content -LiteralPath (Join-Path $Box.Wow 'WowClassic.exe')) -eq 'not a game') 'game file was changed'
+function Assert-NoOutput($Result, [string]$Pattern) {
+    Assert-True ($Result.Output -notmatch $Pattern) "output matches '$Pattern'. Output:`n$($Result.Output)"
 }
 
+function Assert-Mirrored($Box) {
+    Assert-True ((Get-Snapshot $Box.Target) -eq (Get-Snapshot $Box.Source)) 'target does not mirror source'
+}
+
+function Assert-NotInstalled($Box) {
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $Box.Wow 'Interface'))) 'Interface was created'
+}
+
+# Runs a case in a fresh sandbox and checks that nothing in _forever_ outside the add-on folder changed.
 function Test-Case([string]$Name, [scriptblock]$Body) {
     $box = New-Sandbox
     try {
-        & $Body $box
+        $outside = Get-OutsideSnapshot $box
+        $result = & $Body $box
+        if ($result -eq 'skip') {
+            Write-Output "SKIP  $Name"
+            $script:skips++
+            return
+        }
+        Assert-True ((Get-OutsideSnapshot $box) -eq $outside) '_forever_ changed outside Interface\AddOns\BisChecklist'
         Write-Output "PASS  $Name"
         $script:passes++
     } catch {
@@ -110,18 +212,20 @@ $env:WOW_FOREVER_DIR = $null
 
 try {
 
+# --- Installing -----------------------------------------------------------------------------------------
+
 Test-Case 'fresh install copies the add-on' {
     param($box)
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
-    Assert-True ((Get-Snapshot $box.Target) -eq (Get-Snapshot $box.Source)) 'target does not mirror source'
+    Assert-Mirrored $box
     Assert-Output $r ([regex]::Escape("Source: $($box.Source)"))
     Assert-Output $r ([regex]::Escape("Target: $($box.Target)"))
     Assert-Output $r 'Commit: '
+    Assert-Output $r 'created: .*\\Interface\\AddOns\\BisChecklist\\'
     Assert-Output $r 'copied \(added\): BisChecklist\.toc'
     Assert-Output $r 'Changed Lua files load on /reload; a new file or a TOC change needs a client restart\.'
-    Assert-True ($r.Output -notmatch 'WARNING') 'unexpected interface warning'
-    Assert-Untouched $box
+    Assert-NoOutput $r 'WARNING'
 }
 
 Test-Case 'reinstall is idempotent' {
@@ -130,8 +234,8 @@ Test-Case 'reinstall is idempotent' {
     $before = Get-Snapshot $box.Target
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
-    Assert-Output $r 'Already up to date'
-    Assert-True ($r.Output -notmatch 'copied \(|removed: ') 'second run copied or removed files'
+    Assert-Output $r 'Nothing changed'
+    Assert-NoOutput $r 'copied \(|removed: |created: '
     Assert-True ((Get-Snapshot $box.Target) -eq $before) 'target changed on reinstall'
 }
 
@@ -142,10 +246,10 @@ Test-Case 'changed file is updated' {
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
     Assert-Output $r 'copied \(updated\): Core\.lua'
-    Assert-True ((Get-Snapshot $box.Target) -eq (Get-Snapshot $box.Source)) 'target does not mirror source'
+    Assert-Mirrored $box
 }
 
-Test-Case 'file removed from source is removed from target' {
+Test-Case 'file and folder removed from source are removed from target' {
     param($box)
     Set-Content -LiteralPath (Join-Path $box.Source 'Old.lua') -Value '-- old'
     [void](New-Item -ItemType Directory -Path (Join-Path $box.Source 'Media'))
@@ -157,11 +261,82 @@ Test-Case 'file removed from source is removed from target' {
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
     Assert-Code $r 0
     Assert-Output $r 'removed: Old\.lua'
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $box.Target 'Old.lua'))) 'Old.lua still in target'
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $box.Target 'Media'))) 'Media still in target'
-    Assert-True ((Get-Snapshot $box.Target) -eq (Get-Snapshot $box.Source)) 'target does not mirror source'
-    Assert-Untouched $box
+    Assert-Output $r 'removed: Media\\'
+    Assert-Mirrored $box
 }
+
+Test-Case 'removing only an empty folder is reported as a change' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Target 'Empty'))
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 0
+    Assert-Output $r 'removed: Empty\\'
+    Assert-NoOutput $r 'Nothing changed'
+    Assert-Mirrored $box
+}
+
+Test-Case 'stale files named Keys and Count are removed' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    Set-Content -LiteralPath (Join-Path $box.Target 'Keys') -Value 'x'
+    Set-Content -LiteralPath (Join-Path $box.Target 'Count') -Value 'x'
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 0
+    Assert-Mirrored $box
+}
+
+Test-Case 'read-only files and a read-only stale folder are handled' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    $core = Join-Path $box.Target 'Core.lua'
+    $stale = Join-Path $box.Target 'Stale.lua'
+    $staleDir = Join-Path $box.Target 'StaleDir'
+    Set-Content -LiteralPath $stale -Value '-- stale'
+    [void](New-Item -ItemType Directory -Path $staleDir)
+    Set-Content -LiteralPath (Join-Path $staleDir 'x.lua') -Value '-- x'
+    Set-ItemProperty -LiteralPath (Join-Path $staleDir 'x.lua') -Name IsReadOnly -Value $true
+    (Get-Item -LiteralPath $staleDir).Attributes = 'Directory, ReadOnly'
+    Set-ItemProperty -LiteralPath $core -Name IsReadOnly -Value $true
+    Set-ItemProperty -LiteralPath $stale -Name IsReadOnly -Value $true
+    Add-Content -LiteralPath (Join-Path $box.Source 'Core.lua') -Value '-- changed'
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 0
+    Assert-Output $r 'copied \(updated\): Core\.lua'
+    Assert-Output $r 'removed: StaleDir\\'
+    Assert-Mirrored $box
+}
+
+Test-Case 'a folder where the source has a file, and the reverse, are replaced' {
+    param($box)
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Source 'Media'))
+    Set-Content -LiteralPath (Join-Path $box.Source 'Media\icon.txt') -Value 'icon'
+    [void](New-Item -ItemType Directory -Path $box.Target -Force)
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Target 'Core.lua'))
+    Set-Content -LiteralPath (Join-Path $box.Target 'Core.lua\inner.lua') -Value '-- inner'
+    Set-Content -LiteralPath (Join-Path $box.Target 'Media') -Value 'a file, not a folder'
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 0
+    Assert-Output $r 'copied \(replaced\): Core\.lua'
+    Assert-Mirrored $box
+}
+
+Test-Case 'a hard link in the target is replaced, not written through' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    $outside = Join-Path $box.Root 'outside.lua'
+    Set-Content -LiteralPath $outside -Value '-- outside'
+    $core = Join-Path $box.Target 'Core.lua'
+    Remove-Item -LiteralPath $core
+    [void](New-Item -ItemType HardLink -Path $core -Value $outside)
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 0
+    Assert-Output $r 'copied \(updated\): Core\.lua'
+    Assert-True ((Get-Content -LiteralPath $outside) -eq '-- outside') 'file outside the target was overwritten'
+    Assert-Mirrored $box
+}
+
+# --- WhatIf and Confirm ---------------------------------------------------------------------------------
 
 Test-Case 'WhatIf changes nothing on a fresh folder' {
     param($box)
@@ -169,7 +344,8 @@ Test-Case 'WhatIf changes nothing on a fresh folder' {
     $r = Invoke-Install $box @('-WowDir', $box.Wow, '-WhatIf')
     Assert-Code $r 0
     Assert-Output $r 'would copy \(added\): BisChecklist\.toc'
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $box.Wow 'Interface'))) 'Interface was created'
+    Assert-Output $r 'would create: '
+    Assert-NotInstalled $box
     Assert-True ((Get-Snapshot $box.Wow) -eq $before) '_forever_ changed'
 }
 
@@ -186,22 +362,47 @@ Test-Case 'WhatIf changes nothing on an installed folder' {
     Assert-True ((Get-Snapshot $box.Wow) -eq $before) '_forever_ changed'
 }
 
+Test-Case 'Confirm answered No to All changes and reports nothing' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    Set-Content -LiteralPath (Join-Path $box.Target 'Stale.lua') -Value '-- stale'
+    Add-Content -LiteralPath (Join-Path $box.Source 'Core.lua') -Value '-- changed'
+    $before = Get-Snapshot $box.Wow
+    $r = Invoke-Install $box @('-WowDir', $box.Wow, '-Confirm') -InputText 'L'
+    Assert-Code $r 0
+    Assert-NoOutput $r 'copied \(|removed: '
+    Assert-Output $r 'Nothing changed'
+    Assert-True ((Get-Snapshot $box.Wow) -eq $before) '_forever_ changed'
+}
+
+# --- Finding the game folder ----------------------------------------------------------------------------
+
+Test-Case 'the default folder is used when nothing is set' {
+    param($box)
+    $r = Invoke-Install $box @()
+    Assert-Code $r 0
+    Assert-Output $r 'Game folder from: default'
+    Assert-Mirrored $box
+}
+
 Test-Case 'WOW_FOREVER_DIR is used when -WowDir is not given' {
     param($box)
+    # Point the default elsewhere, so only the variable can make this pass.
+    Copy-Checkout (Join-Path $box.Root 'repo2') (Join-Path $box.Root 'nowhere\_forever_')
     $env:WOW_FOREVER_DIR = $box.Wow
     try {
-        $r = Invoke-Install $box @()
+        $r = Invoke-Install $box @() -ScriptPath (Join-Path $box.Root 'repo2\scripts\install.ps1')
     } finally {
         $env:WOW_FOREVER_DIR = $null
     }
     Assert-Code $r 0
     Assert-Output $r 'Game folder from: WOW_FOREVER_DIR'
-    Assert-True ((Get-Snapshot $box.Target) -eq (Get-Snapshot $box.Source)) 'target does not mirror source'
+    Assert-True ((Get-Snapshot $box.Target) -eq (Get-Snapshot (Join-Path $box.Root 'repo2\BisChecklist'))) 'not installed'
 }
 
 Test-Case '-WowDir wins over WOW_FOREVER_DIR' {
     param($box)
-    $env:WOW_FOREVER_DIR = Join-Path $box.Root 'nowhere'
+    $env:WOW_FOREVER_DIR = Join-Path $box.Root 'nowhere\_forever_'
     try {
         $r = Invoke-Install $box @('-WowDir', $box.Wow)
     } finally {
@@ -209,6 +410,252 @@ Test-Case '-WowDir wins over WOW_FOREVER_DIR' {
     }
     Assert-Code $r 0
     Assert-Output $r 'Game folder from: -WowDir'
+}
+
+Test-Case 'refuses a missing _forever_ folder and creates nothing' {
+    param($box)
+    $missing = Join-Path $box.Root 'Other\_forever_'
+    $r = Invoke-Install $box @('-WowDir', $missing)
+    Assert-Code $r 1
+    Assert-Output $r 'does not exist'
+    Assert-Output $r 'WOW_FOREVER_DIR'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $box.Root 'Other'))) 'missing folder was created'
+}
+
+Test-Case 'refuses the World of Warcraft folder instead of _forever_' {
+    param($box)
+    $r = Invoke-Install $box @('-WowDir', (Split-Path -Parent $box.Wow))
+    Assert-Code $r 1
+    Assert-Output $r 'must be the _forever_ folder'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $box.Wow) 'Interface'))) 'Interface was created'
+}
+
+Test-Case 'refuses another client folder and leaves its add-on alone' {
+    param($box)
+    $era = Join-Path (Split-Path -Parent $box.Wow) '_classic_era_'
+    $mine = Join-Path $era 'Interface\AddOns\BisChecklist\sub\mine.lua'
+    [void](New-Item -ItemType Directory -Path (Split-Path -Parent $mine))
+    Set-Content -LiteralPath $mine -Value '-- mine'
+    $r = Invoke-Install $box @('-WowDir', $era)
+    Assert-Code $r 1
+    Assert-Output $r 'must be the _forever_ folder'
+    Assert-True (Test-Path -LiteralPath $mine) 'file in the other client was deleted'
+}
+
+Test-Case 'refuses relative, drive-relative, UNC and provider paths' {
+    param($box)
+    $drive = $box.Root.Substring(0, 2)
+    $old = [System.Environment]::CurrentDirectory
+    [System.Environment]::CurrentDirectory = $box.Repo
+    try {
+        foreach ($p in @('.', '_forever_', '.\_forever_', "$drive..\_forever_", "$drive" + '_forever_',
+                         '\\localhost\c$\_forever_', 'HKCU:\_forever_', '\\?\C:\_forever_')) {
+            $r = Invoke-Install $box @('-WowDir', $p)
+            Assert-Code $r 1
+            Assert-Output $r 'must be a full path'
+        }
+    } finally {
+        [System.Environment]::CurrentDirectory = $old
+    }
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $box.Repo 'Interface'))) 'Interface was created in the checkout'
+    Assert-NotInstalled $box
+}
+
+Test-Case 'refuses a .. segment, trailing dots and wildcards' {
+    param($box)
+    foreach ($p in @((Join-Path $box.Wow '..\_forever_'), (Join-Path $box.Wow '.. \_forever_'),
+                     ($box.Wow + '.'), (Join-Path $box.Root '*\_forever_'))) {
+        $r = Invoke-Install $box @('-WowDir', $p)
+        Assert-Code $r 1
+        Assert-Output $r "segment|dot or space|not allowed"
+    }
+    Assert-NotInstalled $box
+}
+
+Test-Case 'refuses a drive that does not exist' {
+    param($box)
+    $free = @([char[]]'QRSTUVWXYZ' | Where-Object { -not (Test-Path "${_}:\") }) | Select-Object -First 1
+    if (-not $free) { return 'skip' }
+    $r = Invoke-Install $box @('-WowDir', "${free}:\Games\_forever_")
+    Assert-Code $r 1
+    Assert-Output $r 'does not exist'
+}
+
+# --- Links and overlaps ---------------------------------------------------------------------------------
+
+Test-Case 'refuses a junction at the target, and leaves what it points at alone' {
+    param($box)
+    $elsewhere = Join-Path $box.Root 'elsewhere'
+    [void](New-Item -ItemType Directory -Path $elsewhere)
+    Set-Content -LiteralPath (Join-Path $elsewhere 'precious.txt') -Value 'keep me'
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Wow 'Interface\AddOns'))
+    New-Junction $box.Target $elsewhere
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r 'junction or symbolic link'
+    Assert-True ((Get-Snapshot $elsewhere) -match 'precious\.txt') 'file behind the junction was deleted'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $elsewhere 'BisChecklist.toc'))) 'wrote through the junction'
+}
+
+Test-Case 'refuses a dangling junction at the target' {
+    param($box)
+    $gone = Join-Path $box.Root 'gone'
+    [void](New-Item -ItemType Directory -Path $gone)
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Wow 'Interface\AddOns'))
+    New-Junction $box.Target $gone
+    Remove-Item -LiteralPath $gone
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r 'junction or symbolic link'
+    Assert-True (-not (Test-Path -LiteralPath $gone)) 'created the folder behind a dangling junction'
+}
+
+Test-Case 'refuses a junction at Interface and at AddOns' {
+    param($box)
+    $elsewhere = Join-Path $box.Root 'elsewhere'
+    [void](New-Item -ItemType Directory -Path (Join-Path $elsewhere 'AddOns'))
+    New-Junction (Join-Path $box.Wow 'Interface') $elsewhere
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r 'junction or symbolic link'
+    [System.IO.Directory]::Delete((Join-Path $box.Wow 'Interface'), $false)
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Wow 'Interface'))
+    New-Junction (Join-Path $box.Wow 'Interface\AddOns') (Join-Path $elsewhere 'AddOns')
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r 'junction or symbolic link'
+    Assert-True ((Get-Snapshot $elsewhere) -eq 'AddOns\') 'wrote through a junction'
+}
+
+Test-Case 'refuses a _forever_ that is a junction, or sits under one' {
+    param($box)
+    $elsewhere = Join-Path $box.Root 'elsewhere'
+    [void](New-Item -ItemType Directory -Path (Join-Path $elsewhere 'Interface\AddOns\BisChecklist'))
+    Set-Content -LiteralPath (Join-Path $elsewhere 'Interface\AddOns\BisChecklist\precious.txt') -Value 'keep me'
+    $linked = Join-Path $box.Root 'Linked\_forever_'
+    [void](New-Item -ItemType Directory -Path (Split-Path -Parent $linked))
+    New-Junction $linked $elsewhere
+    $r = Invoke-Install $box @('-WowDir', $linked)
+    Assert-Code $r 1
+    Assert-Output $r 'Pass the real path'
+    # And a junction above _forever_: WowLink -> the real World of Warcraft folder.
+    New-Junction (Join-Path $box.Root 'WowLink') (Split-Path -Parent $box.Wow)
+    $r = Invoke-Install $box @('-WowDir', (Join-Path $box.Root 'WowLink\_forever_'))
+    Assert-Code $r 1
+    Assert-Output $r 'Pass the real path'
+    Assert-True (Test-Path -LiteralPath (Join-Path $elsewhere 'Interface\AddOns\BisChecklist\precious.txt')) 'precious.txt was deleted'
+    Assert-NotInstalled $box
+}
+
+Test-Case 'refuses a junction nested in the target' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    $elsewhere = Join-Path $box.Root 'elsewhere'
+    [void](New-Item -ItemType Directory -Path $elsewhere)
+    Set-Content -LiteralPath (Join-Path $elsewhere 'precious.txt') -Value 'keep me'
+    New-Junction (Join-Path $box.Target 'Nested') $elsewhere
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r 'junction or symbolic link'
+    Assert-True (Test-Path -LiteralPath (Join-Path $elsewhere 'precious.txt')) 'file behind the junction was deleted'
+}
+
+Test-Case 'refuses a junction in the source' {
+    param($box)
+    $elsewhere = Join-Path $box.Root 'elsewhere'
+    [void](New-Item -ItemType Directory -Path $elsewhere)
+    Set-Content -LiteralPath (Join-Path $elsewhere 'secret.txt') -Value 'secret'
+    New-Junction (Join-Path $box.Source 'Libs') $elsewhere
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r 'Source contains a junction'
+    Assert-NotInstalled $box
+}
+
+Test-Case 'refuses a target containing .git' {
+    param($box)
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Target '.git'))
+    Set-Content -LiteralPath (Join-Path $box.Target '.git\HEAD') -Value 'ref: refs/heads/main'
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r '\.git'
+    Assert-True (Test-Path -LiteralPath (Join-Path $box.Target '.git\HEAD')) '.git was deleted'
+}
+
+Test-Case 'refuses a checkout at the target reached through a subst drive' {
+    param($box)
+    $free = @([char[]]'QRSTUVWXYZ' | Where-Object { -not (Test-Path "${_}:\") }) | Select-Object -Last 1
+    if (-not $free) { return 'skip' }
+    $addons = Join-Path $box.Wow 'Interface\AddOns'
+    Copy-Checkout $box.Target $box.Wow
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Target '.git'))
+    & subst.exe "${free}:" $addons | Out-Null
+    try {
+        Assert-True (Test-Path "${free}:\BisChecklist\scripts\install.ps1") 'subst drive was not created'
+        $r = Invoke-Install $box @('-WowDir', $box.Wow) -ScriptPath "${free}:\BisChecklist\scripts\install.ps1"
+    } finally {
+        & subst.exe "${free}:" /D | Out-Null
+    }
+    Assert-Code $r 1
+    Assert-Output $r 'overlap'
+    Assert-True (Test-Path -LiteralPath (Join-Path $box.Target '.git')) 'the checkout .git was deleted'
+    Assert-True (Test-Path -LiteralPath (Join-Path $box.Target 'scripts\install.ps1')) 'the checkout was changed'
+}
+
+Test-Case 'refuses a target file name ending in a dot' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    $odd = '\\?\' + (Join-Path $box.Target 'Core.lua.')
+    [System.IO.File]::WriteAllText($odd, '-- odd')
+    try {
+        $r = Invoke-Install $box @('-WowDir', $box.Wow)
+        Assert-Code $r 1
+        Assert-Output $r 'dot or space'
+        Assert-True (Test-Path -LiteralPath (Join-Path $box.Target 'Core.lua')) 'Core.lua was deleted'
+    } finally {
+        [System.IO.File]::Delete($odd)
+    }
+}
+
+Test-Case 'refuses a target that is a file, and keeps it' {
+    param($box)
+    [void](New-Item -ItemType Directory -Path (Join-Path $box.Wow 'Interface\AddOns'))
+    Set-Content -LiteralPath $box.Target -Value 'not a folder'
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r 'is a file'
+    Assert-True ((Get-Content -LiteralPath $box.Target) -eq 'not a folder') 'the file was changed'
+}
+
+# --- Source checks --------------------------------------------------------------------------------------
+
+Test-Case 'refuses a missing TOC' {
+    param($box)
+    Remove-Item -LiteralPath (Join-Path $box.Source 'BisChecklist.toc')
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r 'no BisChecklist\.toc'
+    Assert-NotInstalled $box
+}
+
+Test-Case 'refuses a source with only a TOC, and keeps the installed files' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    $installed = Get-Snapshot $box.Target
+    Get-ChildItem -LiteralPath $box.Source | Where-Object { $_.Name -ne 'BisChecklist.toc' } | Remove-Item
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r 'missing from the source'
+    Assert-True ((Get-Snapshot $box.Target) -eq $installed) 'installed files were changed'
+}
+
+Test-Case 'refuses an empty TOC' {
+    param($box)
+    Set-Content -LiteralPath (Join-Path $box.Source 'BisChecklist.toc') -Value ''
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 1
+    Assert-Output $r 'lists no files'
+    Assert-NotInstalled $box
 }
 
 Test-Case 'interface mismatch warns but installs' {
@@ -220,56 +667,28 @@ Test-Case 'interface mismatch warns but installs' {
     Assert-Output $r 'WARNING: BisChecklist\.toc does not list interface 16001'
 }
 
-Test-Case 'refuses a missing _forever_ folder and creates nothing' {
+Test-Case 'commit line marks local changes' {
     param($box)
-    $missing = Join-Path $box.Root 'World of Warcraft\_missing_'
-    $r = Invoke-Install $box @('-WowDir', $missing)
-    Assert-Code $r 1
-    Assert-Output $r 'does not exist'
-    Assert-Output $r 'WOW_FOREVER_DIR'
-    Assert-True (-not (Test-Path -LiteralPath $missing)) 'missing folder was created'
-}
-
-Test-Case 'refuses a missing TOC' {
-    param($box)
-    Remove-Item -LiteralPath (Join-Path $box.Source 'BisChecklist.toc')
+    if (-not $gitAvailable) { return 'skip' }
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & git -C $box.Repo init -q 2>&1 | Out-Null
+        & git -C $box.Repo add -A 2>&1 | Out-Null
+        & git -C $box.Repo -c user.name=test -c user.email=test@example.invalid commit -q -m test 2>&1 | Out-Null
+    } finally {
+        $ErrorActionPreference = $old
+    }
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
-    Assert-Code $r 1
-    Assert-Output $r 'no BisChecklist\.toc'
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $box.Wow 'Interface'))) 'Interface was created'
-}
-
-Test-Case 'refuses a .. segment' {
-    param($box)
-    $r = Invoke-Install $box @('-WowDir', (Join-Path $box.Wow '..\_forever_'))
-    Assert-Code $r 1
-    Assert-Output $r "'\.\.' segment"
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $box.Wow 'Interface'))) 'Interface was created'
-}
-
-Test-Case 'refuses a target that resolves elsewhere through a junction' {
-    param($box)
-    $elsewhere = Join-Path $box.Root 'elsewhere'
-    [void](New-Item -ItemType Directory -Path $elsewhere)
-    Set-Content -LiteralPath (Join-Path $elsewhere 'precious.txt') -Value 'keep me'
-    [void](New-Item -ItemType Directory -Path (Join-Path $box.Wow 'Interface\AddOns'))
-    cmd /c mklink /J "$($box.Target)" "$elsewhere" | Out-Null
-    Assert-True (Test-Path -LiteralPath $box.Target) 'junction was not created'
+    Assert-Code $r 0
+    Assert-Output $r 'Commit: [0-9a-f]{7,}\r?(\n|$)'
+    Set-Content -LiteralPath (Join-Path $box.Source 'Untracked.lua') -Value '-- new'
     $r = Invoke-Install $box @('-WowDir', $box.Wow)
-    Assert-Code $r 1
-    Assert-Output $r 'junction or symbolic link'
-    Assert-True (Test-Path -LiteralPath (Join-Path $elsewhere 'precious.txt')) 'file behind the junction was deleted'
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $elsewhere 'BisChecklist.toc'))) 'wrote through the junction'
+    Assert-Code $r 0
+    Assert-Output $r 'Commit: [0-9a-f]{7,} \(modified'
 }
 
-Test-Case 'refuses a target that is a file' {
-    param($box)
-    [void](New-Item -ItemType Directory -Path (Join-Path $box.Wow 'Interface\AddOns'))
-    Set-Content -LiteralPath $box.Target -Value 'not a folder'
-    $r = Invoke-Install $box @('-WowDir', $box.Wow)
-    Assert-Code $r 1
-    Assert-Output $r 'is a file'
-}
+# --- Failures -------------------------------------------------------------------------------------------
 
 Test-Case 'a refused write fails with the permission error and a hint' {
     param($box)
@@ -289,7 +708,52 @@ Test-Case 'a refused write fails with the permission error and a hint' {
     }
     Assert-Code $r 2
     Assert-Output $r 'Permission denied'
-    Assert-Output $r 'will not elevate'
+    Assert-Output $r 'icacls'
+    Assert-Output $r 'Do not run this script as administrator'
+}
+
+Test-Case 'a locked file while planning fails with exit 2 and changes nothing' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    Add-Content -LiteralPath (Join-Path $box.Source 'Core.lua') -Value '-- changed'
+    $before = Get-Snapshot $box.Target
+    $lock = [System.IO.File]::Open((Join-Path $box.Target 'Core.lua'), 'Open', 'Read', 'None')
+    try {
+        $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    } finally {
+        $lock.Dispose()
+    }
+    Assert-Code $r 2
+    Assert-Output $r 'Nothing was changed'
+    Assert-True ((Get-Snapshot $box.Target) -eq $before) 'target changed'
+}
+
+Test-Case 'a locked file while applying fails with exit 2 and says to run again' {
+    param($box)
+    Assert-Code (Invoke-Install $box @('-WowDir', $box.Wow)) 0
+    $stale = Join-Path $box.Target 'Stale.lua'
+    Set-Content -LiteralPath $stale -Value '-- stale'
+    $lock = [System.IO.File]::Open($stale, 'Open', 'Read', 'None')
+    try {
+        $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    } finally {
+        $lock.Dispose()
+    }
+    Assert-Code $r 2
+    Assert-Output $r 'partly updated'
+    Assert-Output $r 'run the script again'
+    $r = Invoke-Install $box @('-WowDir', $box.Wow)
+    Assert-Code $r 0
+    Assert-Mirrored $box
+}
+
+Test-Case 'refuses to run elevated' {
+    param($box)
+    if (-not $isElevated) { return 'skip' }
+    $r = Invoke-Install $box @('-WowDir', $box.Wow) -NoAllowElevated
+    Assert-Code $r 1
+    Assert-Output $r 'Refusing to run as administrator'
+    Assert-NotInstalled $box
 }
 
 } finally {
@@ -297,6 +761,6 @@ Test-Case 'a refused write fails with the permission error and a hint' {
 }
 
 Write-Output ''
-Write-Output "$script:passes passed, $script:failures failed"
+Write-Output "$script:passes passed, $script:failures failed, $script:skips skipped (elevated: $isElevated)"
 if ($script:failures -gt 0) { exit 1 }
 exit 0
