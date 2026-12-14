@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: BiS Checklist
+## Notes: Out-of-combat best-in-slot checklist: what you have, what is missing, and where it drops. /bis
+## Version: 0.1.0
+
+Core.lua
+Data.lua
+WowApi.lua
+UI.lua
