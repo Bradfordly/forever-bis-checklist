@@ -17,10 +17,14 @@
 --                        them fire with a number and a boolean). That the boolean is false for an ID the server
 --                        does not know is Blizzard's docs only.
 --   C_Timer.After        exists in game
---   C_Item.GetItemInfo / GetItemInfo, GameTooltip:SetItemByID / SetHyperlink, ChatEdit_InsertLink,
---   DressUpItemLink, IsShiftKeyDown, IsControlKeyDown, GetCursorPosition, C_Item.GetItemIconByID /
---   GetItemIcon / GetItemInfoInstant
+--   C_Item.GetItemIconByID  verified in game by ForeverAPI's probe (returns a file ID). The GetItemIcon and
+--                        GetItemInfoInstant globals are missing on Forever (C_Item.GetItemInfoInstant is in game);
+--                        they stay as fallbacks for other clients only
+--   ChatFrameUtil.InsertLink  in game; ChatEdit_InsertLink is the deprecated shim for it, kept as a fallback
+--   C_Item.GetItemInfo / GetItemInfo, GameTooltip:SetItemByID / SetHyperlink, DressUpItemLink, IsShiftKeyDown,
+--   IsControlKeyDown, GetCursorPosition
 --                        unverified in game: Blizzard's docs and modern clients only. Each is checked or guarded
+--   (ForeverAPI: github.com/zmarotrix/ForeverAPI, MIT, docs/api.json, read 2026-12-14)
 --   scriptErrors         CVar, 0 by default: Lua errors are hidden from the player, hence Api.Report
 
 local _, ns = ...
@@ -191,7 +195,8 @@ function Api.ItemLink(id)
 end
 
 -- The item's icon (a file ID or a texture path), or nil. It needs only the item ID, not the item loaded:
--- C_Item.GetItemIconByID, else the old GetItemIcon, else the fifth value of GetItemInfoInstant.
+-- C_Item.GetItemIconByID (verified on Forever), else, on other clients, the old GetItemIcon, else the fifth value of
+-- GetItemInfoInstant.
 function Api.ItemIcon(id)
   local icon
   if C_Item and C_Item.GetItemIconByID then
@@ -224,11 +229,13 @@ end
 -- What InsertChatLink returns second when the client has no way to put a link in chat.
 Api.NO_API = "no api"
 
--- Puts a link in the chat line being typed. Returns true, or false and Api.NO_API when the client has no
--- ChatEdit_InsertLink, or false alone when there is no chat line open to take it.
+-- Puts a link in the chat line being typed, with ChatFrameUtil.InsertLink, or the older ChatEdit_InsertLink (a
+-- deprecated shim for it) when the client lacks that. Returns true, or false and Api.NO_API when the client has
+-- neither, or false alone when there is no chat line open to take it.
 function Api.InsertChatLink(link)
-  if not ChatEdit_InsertLink then return false, Api.NO_API end
-  return ChatEdit_InsertLink(link) and true or false
+  local insert = ChatFrameUtil and ChatFrameUtil.InsertLink or ChatEdit_InsertLink
+  if not insert then return false, Api.NO_API end
+  return insert(link) and true or false
 end
 
 -- Shows an item on the character in the dressing room. Returns false when the client has no dressing room.

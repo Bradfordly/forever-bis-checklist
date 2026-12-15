@@ -12,6 +12,9 @@
 -- An item with a random suffix ("of Shadow Wrath") is listed under its base name, which is what the game calls it;
 -- any copy of it counts as owned, whatever its suffix.
 -- Nothing here is fetched at run time.
+--
+-- The MIT licence of this add-on does not cover the ranking data in this file: which item each site ranks best for
+-- each slot is those sites' work, copied here as facts (slot, item, item ID, source). See NOTICE.txt.
 
 local _, ns = ...
 
@@ -106,7 +109,7 @@ local Data = {
       },
     },
     {
-      -- The add-on's first list, kept as it was with its TODOs: built by hand from the "Raid gear to chase
+      -- The add-on's first list, with its remaining TODOs: built by hand from the "Raid gear to chase
       -- (Affliction)" table of the warlock build plan (Mobalytics' Affliction raid list, updated 2026-12-13; it
       -- calls itself a preview). Item IDs and sources were read on 2026-12-13 from:
       --   Method, Phase 1 raid loot and Tier 1 sets pages (method.gg/wow-forever/...)
@@ -115,12 +118,14 @@ local Data = {
       -- On 2026-12-14 the IDs of King's Covenant (278495), Warden's Signet of Brilliance (275982) and Weakness
       -- Analyzer (272438) were filled in from Wowhead's page (the Wowhead tab), and Demonheart Gloves' 280888
       -- confirmed there; all four were checked against the Forever item database
-      -- (db.icy-veins.com/wow-forever/items/<id>). The neck's and the signet's sources are Wowhead's too.
+      -- (db.icy-veins.com/wow-forever/items/<id>). The neck's and the signet's sources are Wowhead's too, and their
+      -- TODOs, the gloves' and the trinket's were cut to what is still unknown.
       key = "mobalytics",
       name = "Mobalytics",
       page = "Affliction raid list (preview)",
       retrieved = "2026-12-13",
-      note = "The add-on's first list, kept with its TODOs; the Mobalytics page address was not recorded",
+      note = "The add-on's first list; four item IDs and two sources since taken from Wowhead. "
+        .. "The Mobalytics page address was not recorded",
       list = {
         { slot = "head", name = "Shawl of the Seventh Vision", itemID = 279484,
           source = "Ancient of Decay, Hyjal Summit" },

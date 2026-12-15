@@ -6,7 +6,8 @@ globals = { "SLASH_BISCHECKLIST1", "SLASH_BISCHECKLIST2", "SlashCmdList", "BisCh
 
 -- WoW API the add-on reads.
 read_globals = {
-  "C_Item", "C_Timer", "ChatEdit_InsertLink", "CreateFrame", "DressUpItemLink", "Enum", "GameFontHighlightSmall",
+  "C_Item", "C_Timer", "ChatEdit_InsertLink", "ChatFrameUtil", "CreateFrame", "DressUpItemLink", "Enum",
+  "GameFontHighlightSmall",
   "GameTooltip", "GetCursorPosition", "GetInventoryItemID", "GetItemIcon", "GetItemInfo", "GetItemInfoInstant",
   "InCombatLockdown", "IsControlKeyDown", "IsShiftKeyDown", "Minimap", "debugstack", "geterrorhandler",
   "issecretvalue", "TooltipDataProcessor", "UIParent", "UISpecialFrames",
@@ -20,5 +21,6 @@ files["spec/"] = {
     "debugstack", "geterrorhandler", "CreateFrame", "UIParent", "UISpecialFrames", "GameTooltip", "print",
     "GameFontHighlightSmall", "ChatEdit_InsertLink", "DressUpItemLink", "GetCursorPosition", "GetItemInfo",
     "IsControlKeyDown", "IsShiftKeyDown", "Minimap", "BisChecklistDB", "GetItemIcon", "GetItemInfoInstant",
+    "ChatFrameUtil",
   },
 }

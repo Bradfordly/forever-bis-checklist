@@ -14,14 +14,15 @@ while you play.
 | --- | --- | --- | --- |
 | Wowhead | [Affliction Warlock DPS BiS Gear (WoW: Forever)](https://www.wowhead.com/forever/guide/classes/warlock/affliction/bis-gear) | Raid BiS (page updated 2026-12-14) | 2026-12-14 |
 | Icy Veins | [Affliction Warlock DPS Gear and Best in Slot (WoW: Forever)](https://www.icy-veins.com/wow-forever/affliction-warlock-ranged-dps-pve-gear-best-in-slot) | Complete Pre-Raid BiS: the page has no raid list yet (page updated 2026-12-12) | 2026-12-14 |
-| Mobalytics | Mobalytics' Affliction raid list (preview); its address was not recorded | The add-on's first list, with its TODOs | 2026-12-13 |
+| Mobalytics | Mobalytics' Affliction raid list (preview); its address was not recorded | The add-on's first list, with its remaining TODOs; four item IDs and the neck's and the signet's sources now come from Wowhead | 2026-12-13 |
 
 Both sites have a WoW: Forever page, so no Classic Era page was needed. Only slot, item and source facts are copied.
 Every item ID was checked against the Forever item database (`db.icy-veins.com/wow-forever/items/<id>`) on
-2026-12-14. Entries still marked `todo` have an unknown item ID or an unconfirmed source. The Mobalytics tab keeps
-the first list's TODOs, except that the item IDs of King's Covenant (278495), Warden's Signet of Brilliance
-(275982) and Weakness Analyzer (272438) were filled in from Wowhead, and Demonheart Gloves' 280888 was confirmed
-there.
+2026-12-14. Entries still marked `todo` have an unknown item ID or an unconfirmed source. The Mobalytics tab is the
+add-on's first list, with these changes from Wowhead: the item IDs of King's Covenant (278495), Warden's Signet of
+Brilliance (275982) and Weakness Analyzer (272438) were filled in, and Demonheart Gloves' 280888 was confirmed. King's
+Covenant and the signet now give Wowhead's sources. The TODOs for those four were cut to what is still unknown:
+King's Covenant's boss and the gloves' tier token drop. The signet and the trinket no longer have a TODO.
 
 ## Install
 
@@ -89,7 +90,7 @@ To install by hand instead:
 
 1. Copy the `BisChecklist` folder into `_forever_/Interface/AddOns/`, so the path is
    `_forever_/Interface/AddOns/BisChecklist/BisChecklist.toc`. The folder must be named `BisChecklist`. It carries its
-   own copy of the MIT licence.
+   own copy of the MIT licence, and NOTICE.txt, which says the licence does not cover the ranking data in `Data.lua`.
 2. Restart the game client: the game only finds new files when it starts. `/reload` is enough only when an update
    changes Lua files that were already installed; for a new install, or an update that adds a file or changes the
    TOC, restart the client.
@@ -118,8 +119,9 @@ next slot. The icon needs only the item ID, so it shows before the item has load
 the game turned down, shows a question mark. Drag the bottom right corner to resize the window (its size is saved),
 and scroll the list with the mouse wheel or the scroll bar.
 
-Hover over a row or its icon for the game's own tooltip for the item, with the list's source, TODO and item ID under
-it. Shift-click a row or its icon to put the item's link in the chat line you are typing; ctrl-click it to see it in
+Hover over a row or its icon for the item's tooltip. Once the game has loaded the item, that is the game's own
+tooltip, with the list's source, TODO and item ID under it (and the list's name, when the game names the item
+differently); until then it is the add-on's own, with the list's name, source, TODO and item ID. Shift-click a row or its icon to put the item's link in the chat line you are typing; ctrl-click it to see it in
 the dressing room.
 
 The minimap button's tooltip says how many items of the selected list you own, and how many it can't check when
@@ -165,12 +167,16 @@ replaces that. Nothing added since has been checked in game. These assumptions i
 - `TooltipDataProcessor` exists on Forever; if not, the add-on runs without tooltip lines.
 - The item link comes from `C_Item.GetItemInfo` (or the older `GetItemInfo`), whose second value is the link. The
   client's `C_Item.GetItemLink` takes an item location (a bag or equipment slot), not an item ID, so it is not used.
-- `GameTooltip:SetItemByID` (with `SetHyperlink` as a fallback), `ChatEdit_InsertLink`, `DressUpItemLink`,
-  `IsShiftKeyDown`, `IsControlKeyDown`, `GetCursorPosition` and the icon lookup (`C_Item.GetItemIconByID`, else
-  `GetItemIcon`, else the fifth value of `GetItemInfoInstant`; a question mark when none gives one) behave as on
-  modern clients. Each is checked or
-  guarded. Without `SetItemByID` and `SetHyperlink` a row shows the add-on's own tooltip; without
-  `ChatEdit_InsertLink` or `DressUpItemLink`, shift- or ctrl-click says the client can't do it. Without
+- The icon comes from `C_Item.GetItemIconByID`, which ForeverAPI's probe data
+  ([github.com/zmarotrix/ForeverAPI](https://github.com/zmarotrix/ForeverAPI), MIT) marks as verified in game. The
+  `GetItemIcon` and `GetItemInfoInstant` globals are missing on Forever; they stay as fallbacks for other clients.
+  A failing lookup shows the question mark and is reported once a session.
+- Links go into chat with `ChatFrameUtil.InsertLink`, which ForeverAPI lists as in game; `ChatEdit_InsertLink`, the
+  deprecated shim for it, is the fallback.
+- `GameTooltip:SetItemByID` (with `SetHyperlink` as a fallback), `DressUpItemLink`, `IsShiftKeyDown`,
+  `IsControlKeyDown` and `GetCursorPosition` behave as on modern clients. Each is checked or guarded. Without
+  `SetItemByID` and `SetHyperlink` a row shows the add-on's own tooltip; without either chat function or
+  `DressUpItemLink`, shift- or ctrl-click says the client can't do it. Without
   `IsShiftKeyDown` and `IsControlKeyDown` every click counts as a plain click, which does nothing, and nothing is
   said. Without `GetCursorPosition`, dragging the minimap button reports an error once and the button stays put.
 - The window layout: `BasicFrameTemplateWithInset` (a plain frame instead if creating it fails or the frame comes
@@ -187,7 +193,8 @@ replaces that. Nothing added since has been checked in game. These assumptions i
 `/bis` refuses to open in combat, and the window closes again if anything else shows it in combat (bringing the
 interface back with Alt+Z, say). While the window is open it listens for the start of combat
 (`PLAYER_REGEN_DISABLED`) and closes at once; it listens to no other combat events, and the window stops listening
-to all of its events when it closes. Nothing refreshes, and no tooltip lines are added, in combat.
+to all of its events when it closes. Nothing refreshes in combat, item tooltips get no lines, and the row and tab
+tooltips do not show.
 
 One listener stays for the rest of the session once started: the first `/bis`, `/bis check` or `/bis missing` starts
 it, and it hears the game's item load results (`ITEM_DATA_LOAD_RESULT` and `GET_ITEM_INFO_RECEIVED`) whether the
@@ -230,6 +237,8 @@ Dependabot proposes updates to the actions; `.github/dependabot.yml` says how to
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE). The licence covers the add-on's code and documentation. The best-in-slot rankings
-in `Data.lua` are facts copied from the sites named above (slot, item, item ID and where it comes from); they are
-those sites' work, and the MIT licence grants nothing over their pages.
+MIT. See [LICENSE](LICENSE). The licence covers the add-on's code and documentation. It does not cover the ranking
+data in [`BisChecklist/Data.lua`](BisChecklist/Data.lua): which item each site ranks best for each slot is that
+site's work, copied as facts (slot, item, item ID and where it comes from), and the MIT licence grants nothing over
+it or over the sites' pages. The add-on folder carries the same note in `BisChecklist/NOTICE.txt`, and `Data.lua`
+says so in its header.

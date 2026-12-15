@@ -5,7 +5,7 @@ local Core = require("Core")
 local STUBS = {
   "GetInventoryItemID", "C_Item", "InCombatLockdown", "TooltipDataProcessor", "Enum", "issecretvalue",
   "geterrorhandler", "debugstack", "C_Timer", "GetItemInfo", "ChatEdit_InsertLink", "DressUpItemLink",
-  "IsShiftKeyDown", "IsControlKeyDown", "GetItemIcon", "GetItemInfoInstant",
+  "IsShiftKeyDown", "IsControlKeyDown", "GetItemIcon", "GetItemInfoInstant", "ChatFrameUtil",
 }
 
 -- Loads WowApi.lua the way the game does: with the add-on name and its shared table.
@@ -513,6 +513,18 @@ describe("WowApi", function()
       _G.C_Item = { GetItemIconByID = function() return 135000 end }
       _G.issecretvalue = function() return true end
       assert.is_nil(Api.ItemIcon(5))
+    end)
+
+    it("puts a link in chat with ChatFrameUtil.InsertLink when the client has it", function()
+      local Api = loadApi()
+      local got
+      _G.ChatFrameUtil = { InsertLink = function(link) got = link return true end }
+      _G.ChatEdit_InsertLink = function() error("the deprecated shim was used") end
+      assert.is_true(Api.InsertChatLink(LINK))
+      assert.are.equal(LINK, got)
+      _G.ChatFrameUtil = {}
+      _G.ChatEdit_InsertLink = function() return true end
+      assert.is_true(Api.InsertChatLink(LINK))
     end)
 
     it("says why a link did not go into chat", function()

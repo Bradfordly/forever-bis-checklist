@@ -5,7 +5,8 @@
 --
 -- Every row shows its slot and the list's name for the item as soon as the window is built, before anything
 -- asks the game for data, so a failure later on can never leave the window empty. Errors are caught and printed
--- in chat (the game hides Lua errors by default): every time for a typed command, once for automatic work.
+-- in chat (the game hides Lua errors by default): every time for a typed command or a click, once for automatic
+-- work.
 
 local addonName, ns = ...
 local Core, Data, Api = ns.Core, ns.Data, ns.Api
@@ -106,11 +107,19 @@ local function currentSource()
   return sourceByKey(getSettings().source) or sources[1]
 end
 
--- True while a typed slash command runs: its errors are always printed; automatic work prints each error once.
+-- True while a typed slash command or a click runs: its errors are always printed; automatic work prints each
+-- error once.
 local typing = false
 local function guard(what, fn, ...)
   if typing then return Api.Guard(what, fn, ...) end
   return Api.GuardOnce(what, fn, ...)
+end
+
+-- Runs what a click asked for, with every error printed, as for a typed command.
+local function clicked(what, fn, ...)
+  typing = true
+  Api.Guard(what, fn, ...)
+  typing = false
 end
 
 -- --- Item loads -------------------------------------------------------------------------------------------
@@ -237,16 +246,17 @@ end
 
 -- The game's name, quality and link for an item, or nil: not loaded yet, turned down (not asked for), or reading
 -- the name failed, when a fourth value, true, says so. Reading the link is guarded on its own: when only that
--- fails, the name and quality still come back, without a link. A failure is reported and guarded per item, so it
--- cannot stop the items after it.
+-- fails, the name and quality still come back, without a link, and a fifth value, true, says so. A failure is
+-- reported and guarded per item, so it cannot stop the items after it.
 local function gameItem(id)
   if notInGame[id] then return nil end
   local name, quality, link
   local ok = guard("reading the name of item " .. id, function() name, quality = Api.ItemName(id) end)
+  local linkOK = true
   if ok and name then
-    guard("reading the link of item " .. id, function() link = Api.ItemLink(id) end)
+    linkOK = guard("reading the link of item " .. id, function() link = Api.ItemLink(id) end)
   end
-  return name, quality, link, not ok
+  return name, quality, link, not ok, not linkOK
 end
 
 -- The item as the game has it: its link (in its quality colour, as chat shows it) once the game has loaded the
@@ -278,10 +288,11 @@ local function showRowTooltip(self)
   if not e or Api.InCombat() then return end
   GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
   local id = e.itemID
-  local item = false
+  local item, shownName = false, nil
   if type(id) == "number" and not notInGame[id] then
     -- The game's own tooltip only for an item it has loaded: for one it has not, it would show an empty tooltip.
     local name, _, link = gameItem(id)
+    shownName = name
     if name then
       guard("showing an item tooltip", function() item = Api.SetTooltipItem(GameTooltip, id, link) end)
       item = item and true or false
@@ -289,6 +300,7 @@ local function showRowTooltip(self)
   end
   if item then
     GameTooltip:AddLine(" ")
+    if shownName ~= e.name then GameTooltip:AddLine("List name: " .. e.name, 0.6, 0.6, 0.6, true) end
   else
     GameTooltip:AddLine(e.name, 1, 1, 1)
   end
@@ -320,9 +332,13 @@ local function clickRow(self)
     Api.Print(("%s: item ID %d is not in the game, so it has no link."):format(e.name, e.itemID))
     return
   end
-  local _, _, link = gameItem(e.itemID)
-  if not link then
+  local name, _, link, failed, linkFailed = gameItem(e.itemID)
+  if failed or linkFailed then
+    Api.Print(e.name .. ": could not read its link (the error is above).")
+  elseif not name then
     Api.Print(e.name .. ": the game has not loaded this item, so there is no link yet.")
+  elseif not link then
+    Api.Print(e.name .. ": the game gives no link for this item.")
   elseif key == "shift" then
     local inserted, why = Api.InsertChatLink(link)
     if inserted then return end
@@ -398,7 +414,7 @@ local function buildRow(parent, parts)
     pcall(r.RegisterForClicks, r, "LeftButtonUp")
     r:SetScript("OnEnter", function(self) Api.GuardOnce("showing a row tooltip", showRowTooltip, self) end)
     r:SetScript("OnLeave", function() Api.GuardOnce("hiding a row tooltip", hideTooltip) end)
-    r:SetScript("OnClick", function(self) Api.Guard("clicking a row", clickRow, self) end)
+    r:SetScript("OnClick", function(self) clicked("clicking a row", clickRow, self) end)
     r:RegisterForDrag("LeftButton")
     r:SetScript("OnDragStart", startMoving)
     r:SetScript("OnDragStop", stopMoving)
@@ -524,25 +540,34 @@ local function layoutRows(count)
 end
 
 -- The item's icon, or the question mark for an entry with no item ID, one the game turned down, or one whose icon
--- the game can't give. The icon comes from the item ID alone, so it shows before the item has loaded.
+-- the game can't give. The icon comes from the item ID alone, so it shows before the item has loaded. A failing
+-- lookup is reported once a session, under one label: it would otherwise fail the same way for every item.
+local iconFailed = false
 local function iconFor(e)
   local id = e.itemID
   if type(id) ~= "number" or notInGame[id] then return UNKNOWN_ICON end
-  local icon
-  guard("reading the icon of item " .. id, function() icon = Api.ItemIcon(id) end)
+  local ok, icon = pcall(Api.ItemIcon, id)
+  if not ok then
+    if not iconFailed then
+      iconFailed = true
+      Api.Report("reading item icons", icon, true)
+    end
+    return UNKNOWN_ICON
+  end
   return icon or UNKNOWN_ICON
 end
 
--- Fills in the slot, the list's name, the icon, the source and the TODO: what shows before any other game data.
+-- Fills in the slot, the list's name, the source and the TODO, which need no game data, then the icon, which comes
+-- from a game call but cannot fail (a failure shows the question mark).
 local function fillStatic(r, row)
   local e = row.entry
   r.entry = e
-  r.icon:SetTexture(iconFor(e))
   r.slot:SetText(row.slotLabel)
   r.name:SetText(e.name)
   r.status:SetText("")
   r.source:SetText(e.source or "Source unknown")
   r.todo:SetText(e.todo and ("|c" .. TODO_COLOR .. "TODO: " .. e.todo .. "|r") or "")
+  r.icon:SetTexture(iconFor(e))
 end
 
 -- Makes sure there are count rows, carrying on from what a failed try left.
@@ -634,7 +659,7 @@ local function buildTabs(f, p)
       if not (okWidth and type(textWidth) == "number" and textWidth > 0) then textWidth = 7 * #source.name end
       b.tabWidth = math.max(70, math.floor(textWidth) + 24)
       b:SetSize(b.tabWidth, TAB_HEIGHT)
-      b:SetScript("OnClick", function(self) Api.Guard("switching lists", selectSource, self.source.key) end)
+      b:SetScript("OnClick", function(self) clicked("switching lists", selectSource, self.source.key) end)
       b:SetScript("OnEnter", function(self) Api.GuardOnce("showing a tab tooltip", showTabTooltip, self) end)
       b:SetScript("OnLeave", function() Api.GuardOnce("hiding a tab tooltip", hideTooltip) end)
       p.tabs[i] = b
@@ -926,7 +951,7 @@ local function buildMinimapButton()
     border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
     b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
   end)
-  b:SetScript("OnClick", function() Api.Guard("opening the window", clickButton) end)
+  b:SetScript("OnClick", function() clicked("opening the window", clickButton) end)
   b:SetScript("OnEnter", function(self)
     Api.GuardOnce("showing the minimap button tooltip", showButtonTooltip, self)
   end)
@@ -1015,12 +1040,18 @@ local function printCheck(source)
   end
 end
 
+local USAGE = "commands: /bis (open or close the window), /bis missing [list], /bis check [list], "
+  .. "/bis minimap [show||hide]. Lists: " .. Core.SourceKeys(sources) .. "."
+
 local function minimapCommand(arg)
   local m = getSettings().minimap
   if arg == "show" then
     m.hide = false
   elseif arg == "hide" then
     m.hide = true
+  elseif arg ~= "" then
+    Api.Print(USAGE)
+    return
   else
     m.hide = not m.hide
   end
@@ -1033,9 +1064,6 @@ local function minimapCommand(arg)
     Api.Print("this client has no minimap to put the button on.")
   end
 end
-
-local USAGE = "commands: /bis (open or close the window), /bis missing [list], /bis check [list], "
-  .. "/bis minimap [show||hide]. Lists: " .. Core.SourceKeys(sources) .. "."
 
 SLASH_BISCHECKLIST1 = "/bis"
 SLASH_BISCHECKLIST2 = "/bischecklist"

@@ -180,7 +180,7 @@ local function loadAddon(opts)
   _G.Minimap.width = 140
   _G.Minimap.GetCenter = function() return 100, 100 end
   _G.Minimap.GetEffectiveScale = function() return 1 end
-  _G.BisChecklistDB = opts.saved
+  _G.BisChecklistDB = nil
   _G.InCombatLockdown = function() return game.combat end
   _G.Enum = { TooltipDataType = { Item = 0 } }
   _G.TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) t.postCall = fn end }
@@ -197,6 +197,8 @@ local function loadAddon(opts)
       end
     end
   end
+  -- As the game does: the saved settings arrive after the add-on's files have run (and before ADDON_LOADED).
+  _G.BisChecklistDB = opts.saved
 
   function t.mainFrame()
     local found
@@ -1637,8 +1639,16 @@ describe("UI", function()
       assert.are.equal(134400, t.row("Fixture Hood").icon.texture)
       _G.C_Item.GetItemIconByID = function() error("icons broke") end
       t.ns.Refresh()
+      t.ns.Refresh()
       assert.are.equal(134400, t.row("Fixture Hood").icon.texture)
-      assert.matches("error while reading the icon of item 101: .*icons broke", t.all())
+      -- Once a session, under one label, however many items and refreshes fail.
+      local n = 0
+      for _, line in ipairs(t.printed) do
+        if line:find("error while reading item icons", 1, true) then n = n + 1 end
+      end
+      assert.are.equal(1, n)
+      assert.matches("error while reading item icons: .*icons broke", t.all())
+      assert.is_nil(t.all():find("icon of item", 1, true))
       assert.are.equal("Fixture Hood", t.row("Fixture Hood").name.text)
     end)
 
@@ -1717,6 +1727,53 @@ describe("UI", function()
         if line:find("error while clicking a row", 1, true) then n = n + 1 end
       end
       assert.are.equal(2, n)
+    end)
+
+    it("prints usage for an unknown /bis minimap argument, and changes nothing", function()
+      local t = loadAddon()
+      t.addonLoaded()
+      local b = t.minimapButton()
+      for _, arg in ipairs({ "shwo", "help" }) do
+        t.printed = {}
+        bis("minimap " .. arg)
+        assert.matches("^commands: /bis", t.printed[1], arg)
+        assert.is_true(b.shown, arg)
+        assert.is_false(_G.BisChecklistDB.minimap.hide, arg)
+      end
+    end)
+
+    it("prints a failed link read on every click, and says the link could not be read", function()
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      _G.GetItemInfo = function() error("links broke") end
+      bis("")
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "shift"
+      t.printed = {}
+      hood.scripts.OnClick(hood, "LeftButton")
+      hood.scripts.OnClick(hood, "LeftButton")
+      local errors, said = 0, 0
+      for _, line in ipairs(t.printed) do
+        if line:find("error while reading the link of item 101", 1, true) then errors = errors + 1 end
+        if line:find("Fixture Hood: could not read its link", 1, true) then said = said + 1 end
+      end
+      assert.are.equal(2, errors)
+      assert.are.equal(2, said)
+      assert.is_nil(t.all():find("has not loaded", 1, true))
+    end)
+
+    it("names the list's item in the game's tooltip when the game names it differently", function()
+      local t = loadAddon()
+      t.game.names[101] = "Other Hood"
+      _G.GameTooltip.SetItemByID = function() end
+      bis("")
+      local hood = t.row("Fixture Hood")
+      hood.scripts.OnEnter(hood)
+      assert.are.equal("List name: Fixture Hood", _G.GameTooltip.lines[2])
+      _G.GameTooltip.lines = {}
+      t.game.names[101] = "Fixture Hood"
+      hood.scripts.OnEnter(hood)
+      assert.is_nil(table.concat(_G.GameTooltip.lines, "\n"):find("List name", 1, true))
     end)
 
     it("prints usage for an unknown command, and does not open the window", function()

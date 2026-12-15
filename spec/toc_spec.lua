@@ -61,6 +61,15 @@ describe("BisChecklist.toc", function()
     end
   end)
 
+  it("ships a notice that the MIT licence does not cover the ranking data", function()
+    local f = assert(io.open(DIR .. "NOTICE.txt", "r"), "NOTICE.txt is missing")
+    local text = f:read("*a")
+    f:close()
+    assert.matches("does not cover the ranking data in Data.lua", text, 1, true)
+    local data = assert(io.open(DIR .. "Data.lua", "r")):read("*a")
+    assert.matches("does not cover the ranking data", data, 1, true)
+  end)
+
   it("loads every file as valid Lua", function()
     for _, file in ipairs(tocFiles()) do
       assert(loadfile(DIR .. file))

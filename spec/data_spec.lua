@@ -10,6 +10,13 @@ describe("Data", function()
     assert.is_true(#Data.sources >= 2)
   end)
 
+  -- The window's title is Data.name with the selected source's name and page, and "|" starts an escape sequence in
+  -- a font string. The source's fields are checked by Core.ValidateSources below.
+  it("has a title name with no \"|\" in it", function()
+    assert.is_true(Data.name ~= "")
+    assert.is_nil(Data.name:find("|", 1, true))
+  end)
+
   it("passes validation, sources and lists", function()
     assert.are.same({}, Core.ValidateSources(Data.sources))
   end)

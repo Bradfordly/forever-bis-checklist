@@ -379,12 +379,14 @@ describe("Core.ValidateSources", function()
     s[1].list[3].source = "Boss||B"
     s[2].page = "Pre|Raid"
     s[2].note = "x|y"
+    s[2].url = "https://www.example.org/a|b"
     local problems = table.concat(Core.ValidateSources(s), "\n")
     assert.matches("source wowhead: entry 1: name contains \"|\"", problems, 1, true)
     assert.matches("source wowhead: entry 2: todo contains \"|\"", problems, 1, true)
     assert.matches("source wowhead: entry 3: source contains \"|\"", problems, 1, true)
     assert.matches("source icyveins: page contains \"|\"", problems, 1, true)
     assert.matches("source icyveins: note contains \"|\"", problems, 1, true)
+    assert.matches("source icyveins: url contains \"|\"", problems, 1, true)
   end)
 
   it("reports duplicate keys", function()

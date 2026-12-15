@@ -269,7 +269,7 @@ function Core.ValidateSources(sources)
         where = "source " .. source.key
       end
       if not nonEmpty(source.name) then add(where, "no name") end
-      for _, field in ipairs({ "name", "page", "note" }) do
+      for _, field in ipairs({ "name", "page", "note", "url" }) do
         if hasBar(source[field]) then add(where, field .. " contains \"|\"") end
       end
       if not nonEmpty(source.page) then add(where, "no page name") end
