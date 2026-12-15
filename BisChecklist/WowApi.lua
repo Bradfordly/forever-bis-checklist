@@ -21,8 +21,11 @@
 --                        GetItemInfoInstant globals are missing on Forever (C_Item.GetItemInfoInstant is in game);
 --                        they stay as fallbacks for other clients only
 --   ChatFrameUtil.InsertLink  in game; ChatEdit_InsertLink is the deprecated shim for it, kept as a fallback
---   C_Item.GetItemInfo / GetItemInfo, GameTooltip:SetItemByID / SetHyperlink, DressUpItemLink, IsShiftKeyDown,
---   IsControlKeyDown, GetCursorPosition
+--   C_Item.GetItemInfo  verified in game by ForeverAPI's probe. The GetItemInfo global is missing on Forever; it
+--                        stays as a fallback for other clients only
+--   DressUpItemLink      exists in game (ForeverAPI, undocumented); that it returns false for an item it can't
+--                        show (a neck, a ring, a trinket) is Blizzard's code only
+--   GameTooltip:SetItemByID / SetHyperlink, IsShiftKeyDown, IsControlKeyDown, GetCursorPosition
 --                        unverified in game: Blizzard's docs and modern clients only. Each is checked or guarded
 --   (ForeverAPI: github.com/zmarotrix/ForeverAPI, MIT, docs/api.json, read 2026-12-14)
 --   scriptErrors         CVar, 0 by default: Lua errors are hidden from the player, hence Api.Report
@@ -52,7 +55,7 @@ end
 
 -- Adds the stack to an error, using the game's debugstack when it has one. Guarded, because a failure
 -- inside an xpcall message handler would replace the original error.
-local function withStack(err)
+function Api.WithStack(err)
   local ok, stack = pcall(function()
     if debugstack then return debugstack(2) end
     return debug and debug.traceback and debug.traceback("", 2)
@@ -91,14 +94,15 @@ end
 
 local function run(what, once, fn, ...)
   local args, n = { ... }, select("#", ...)
-  local ok, err = xpcall(function() return fn(unpack(args, 1, n)) end, withStack)
+  local ok, err = xpcall(function() return fn(unpack(args, 1, n)) end, Api.WithStack)
   if ok then return true end
   Api.Report(what, err, once)
   return false
 end
 
 -- Runs fn(...) and returns true, or reports the error and returns false. For what the player asked for (a slash
--- command): every failure is printed.
+-- command, a click): its own failure is printed every time. Guarded work under it that uses GuardOnce still prints
+-- each error once.
 function Api.Guard(what, fn, ...)
   return run(what, false, fn, ...)
 end
@@ -132,7 +136,7 @@ function Api.Snapshot(itemIDs)
       local withBank = C_Item.GetItemCount(id, true) or 0
       snap.bags[id] = math.max(carried - (snap.equipped[id] or 0), 0)
       snap.bank[id] = math.max(withBank - carried, 0)
-    end, withStack)
+    end, Api.WithStack)
     if not ok then
       snap.bags[id], snap.bank[id] = nil, nil
       snap.failed[id] = err
@@ -238,13 +242,12 @@ function Api.InsertChatLink(link)
   return insert(link) and true or false
 end
 
--- Shows an item on the character in the dressing room. Returns false when the client has no dressing room.
+-- Shows an item on the character in the dressing room. Returns true, or false and Api.NO_API when the client has
+-- no dressing room, or false alone when the dressing room can't show the item (a neck, a ring or a trinket:
+-- DressUpItemLink returns false for those).
 function Api.DressUp(link)
-  if DressUpItemLink then
-    DressUpItemLink(link)
-    return true
-  end
-  return false
+  if not DressUpItemLink then return false, Api.NO_API end
+  return DressUpItemLink(link) ~= false
 end
 
 -- "shift" or "ctrl" when that key is held (shift first), or nil.

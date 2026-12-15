@@ -565,6 +565,17 @@ describe("WowApi", function()
       assert.are.equal(LINK, dressed)
     end)
 
+    it("says when there is no dressing room, and when it can't show the item", function()
+      local Api = loadApi()
+      local shown, why = Api.DressUp(LINK)
+      assert.is_false(shown)
+      assert.are.equal(Api.NO_API, why)
+      _G.DressUpItemLink = function() return false end
+      shown, why = Api.DressUp(LINK)
+      assert.is_false(shown)
+      assert.is_nil(why)
+    end)
+
     it("says which modifier key is held, shift first", function()
       local Api = loadApi()
       assert.is_nil(Api.Modifier())

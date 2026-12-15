@@ -14,11 +14,11 @@ while you play.
 | --- | --- | --- | --- |
 | Wowhead | [Affliction Warlock DPS BiS Gear (WoW: Forever)](https://www.wowhead.com/forever/guide/classes/warlock/affliction/bis-gear) | Raid BiS (page updated 2026-12-14) | 2026-12-14 |
 | Icy Veins | [Affliction Warlock DPS Gear and Best in Slot (WoW: Forever)](https://www.icy-veins.com/wow-forever/affliction-warlock-ranged-dps-pve-gear-best-in-slot) | Complete Pre-Raid BiS: the page has no raid list yet (page updated 2026-12-12) | 2026-12-14 |
-| Mobalytics | Mobalytics' Affliction raid list (preview); its address was not recorded | The add-on's first list, with its remaining TODOs; four item IDs and the neck's and the signet's sources now come from Wowhead | 2026-12-13 |
+| Mobalytics | Mobalytics' Affliction raid list (preview); its address was not recorded | The add-on's first list, with its remaining TODOs; three item IDs (278495, 275982, 272438) and the neck's and the signet's sources now come from Wowhead, which also confirmed 280888 | 2026-12-13 |
 
-Both sites have a WoW: Forever page, so no Classic Era page was needed. Only slot, item and source facts are copied.
-Every item ID was checked against the Forever item database (`db.icy-veins.com/wow-forever/items/<id>`) on
-2026-12-14. Entries still marked `todo` have an unknown item ID or an unconfirmed source. The Mobalytics tab is the
+Wowhead and Icy Veins have a WoW: Forever page, so no Classic Era page was needed. Only slot, item and source facts
+are copied. Every item ID was checked against the Forever item database (`db.icy-veins.com/wow-forever/items/<id>`)
+on 2026-12-14. Entries still marked `todo` have an unknown item ID or an unconfirmed source. The Mobalytics tab is the
 add-on's first list, with these changes from Wowhead: the item IDs of King's Covenant (278495), Warden's Signet of
 Brilliance (275982) and Weakness Analyzer (272438) were filled in, and Demonheart Gloves' 280888 was confirmed. King's
 Covenant and the signet now give Wowhead's sources. The TODOs for those four were cut to what is still unknown:
@@ -121,8 +121,10 @@ and scroll the list with the mouse wheel or the scroll bar.
 
 Hover over a row or its icon for the item's tooltip. Once the game has loaded the item, that is the game's own
 tooltip, with the list's source, TODO and item ID under it (and the list's name, when the game names the item
-differently); until then it is the add-on's own, with the list's name, source, TODO and item ID. Shift-click a row or its icon to put the item's link in the chat line you are typing; ctrl-click it to see it in
-the dressing room.
+differently); until then it is the add-on's own, with the list's name, source, TODO and item ID. Shift-click a row
+or its icon to put the item's link in the chat line you are typing; ctrl-click it to see it in the dressing room.
+The dressing room can't show a neck, a ring or a trinket, so those rows don't offer it, and ctrl-clicking one says
+so.
 
 The minimap button's tooltip says how many items of the selected list you own, and how many it can't check when
 the game could not give their counts. Drag the button to move it round the
@@ -145,10 +147,12 @@ Settings (selected tab, minimap button position and visibility, window size) are
 
 The game hides Lua errors unless the `scriptErrors` setting is on. So errors in the add-on's own work (opening,
 filling and updating the window, the row and item tooltips, clicks, the minimap button and the slash commands) are
-also printed in chat as "BiS Checklist: error while ...": every time for a command you typed, once a session for
-automatic updates. If a file of the add-on fails while the game loads it, the add-on says which one once loading is
-done, but cannot show the error itself: type `/console scriptErrors 1` and `/reload` to see it. Please report any of
-these with the text.
+also printed in chat as "BiS Checklist: error while ...": every time for a command you typed or a click on a row,
+once a session for automatic updates. A click on a tab or the minimap button prints its own failure every time,
+and the automatic work under it (filling in the list) once a session, so a broken lookup can't fill the chat. A
+failing icon lookup prints each different error once a session, not once per item. If a file of the add-on fails
+while the game loads it, the add-on says which one once loading is done, but cannot show the error itself: type
+`/console scriptErrors 1` and `/reload` to see it. Please report any of these with the text.
 
 ## Unverified in game
 
@@ -165,8 +169,12 @@ replaces that. Nothing added since has been checked in game. These assumptions i
 - `debugstack` exists in game (ForeverAPI lists it, undocumented), but its output is unverified. It is used only to
   add a stack to the errors handed to the game's error handler.
 - `TooltipDataProcessor` exists on Forever; if not, the add-on runs without tooltip lines.
-- The item link comes from `C_Item.GetItemInfo` (or the older `GetItemInfo`), whose second value is the link. The
-  client's `C_Item.GetItemLink` takes an item location (a bag or equipment slot), not an item ID, so it is not used.
+- The item link comes from `C_Item.GetItemInfo`, whose second value is the link; ForeverAPI's probe data (below)
+  marks it as verified in game. The older `GetItemInfo` global is missing on Forever and stays as a fallback for
+  other clients. The client's `C_Item.GetItemLink` takes an item location (a bag or equipment slot), not an item ID,
+  so it is not used.
+- `DressUpItemLink` exists on Forever (ForeverAPI lists it, undocumented). That it returns false for an item it
+  can't show is how Blizzard's code behaves elsewhere.
 - The icon comes from `C_Item.GetItemIconByID`, which ForeverAPI's probe data
   ([github.com/zmarotrix/ForeverAPI](https://github.com/zmarotrix/ForeverAPI), MIT) marks as verified in game. The
   `GetItemIcon` and `GetItemInfoInstant` globals are missing on Forever; they stay as fallbacks for other clients.
@@ -212,8 +220,9 @@ button and the slash command. The minimap button is the add-on's own, with no li
 LibDataBroker).
 `Boot.lua` loads first and, once the game has loaded the add-on, says in chat if any other file did not finish.
 
-Tests use [busted](https://lunarmodules.github.io/busted/) and lint uses [luacheck](https://github.com/lunarmodules/luacheck), on Lua 5.1; both run in GitHub Actions on every pull
-request. To run them locally:
+Tests use [busted](https://lunarmodules.github.io/busted/) and lint uses
+[luacheck](https://github.com/lunarmodules/luacheck), on Lua 5.1; both run in GitHub Actions on every pull request.
+To run them locally:
 
 ```sh
 luarocks --lua-version 5.1 install busted 2.3.0-1

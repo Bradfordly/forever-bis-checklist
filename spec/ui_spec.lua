@@ -1729,6 +1729,142 @@ describe("UI", function()
       assert.are.equal(2, n)
     end)
 
+    local function countLines(t, text)
+      local n = 0
+      for _, line in ipairs(t.printed) do
+        if line:find(text, 1, true) then n = n + 1 end
+      end
+      return n
+    end
+
+    it("goes back to printing automatic errors once after a row click", function()
+      local t = loadAddon()
+      bis("")
+      local hood = t.row("Fixture Hood")
+      hood.scripts.OnClick(hood, "LeftButton")
+      t.game.countError[101] = "GetItemCount broke"
+      t.printed = {}
+      t.send("BAG_UPDATE_DELAYED")
+      t.send("BAG_UPDATE_DELAYED")
+      assert.are.equal(1, countLines(t, "error while counting item 101"))
+    end)
+
+    it("says the link could not be read when reading the item's name fails", function()
+      local t = loadAddon()
+      bis("")
+      t.game.nameError[101] = "names broke"
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "shift"
+      t.printed = {}
+      hood.scripts.OnClick(hood, "LeftButton")
+      assert.matches("error while reading the name of item 101: .*names broke", t.all())
+      assert.matches("Fixture Hood: could not read its link", t.all())
+      assert.is_nil(t.all():find("has not loaded", 1, true))
+    end)
+
+    it("says when the game gives no link for a loaded item", function()
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      t.game.chatOpen = true
+      bis("")
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "shift"
+      hood.scripts.OnClick(hood, "LeftButton")
+      assert.matches("Fixture Hood: the game gives no link for this item", t.all())
+      assert.are.same({}, t.game.chat)
+    end)
+
+    it("prints a tab click's own failure every time, and the list's automatic errors once", function()
+      local t = loadAddon()
+      bis("")
+      local beta = t.tab("Beta")
+      local refresh = t.ns.Refresh
+      t.ns.Refresh = function() error("refresh broke") end
+      t.printed = {}
+      beta.scripts.OnClick(beta)
+      beta.scripts.OnClick(beta)
+      assert.are.equal(2, countLines(t, "error while switching lists: "))
+      t.ns.Refresh = refresh
+      t.game.countError[301] = "GetItemCount broke"
+      t.printed = {}
+      beta.scripts.OnClick(beta)
+      t.tab("Alpha").scripts.OnClick(t.tab("Alpha"))
+      beta.scripts.OnClick(beta)
+      assert.are.equal(1, countLines(t, "error while counting item 301"))
+    end)
+
+    it("prints a minimap click's own failure every time, and the window's automatic errors once", function()
+      local t = loadAddon()
+      t.addonLoaded()
+      local b = t.minimapButton()
+      t.game.failFont = "GameFontDisableSmall"
+      b.scripts.OnClick(b, "LeftButton")
+      b.scripts.OnClick(b, "LeftButton")
+      assert.are.equal(2, countLines(t, "error while opening the window: "))
+      t.game.failFont = nil
+      t.game.countError[101] = "GetItemCount broke"
+      t.printed = {}
+      b.scripts.OnClick(b, "LeftButton") -- opens
+      b.scripts.OnClick(b, "LeftButton") -- closes
+      b.scripts.OnClick(b, "LeftButton") -- opens again
+      assert.is_true(t.mainFrame():IsShown())
+      assert.are.equal(1, countLines(t, "error while counting item 101"))
+    end)
+
+    describe("dressing room", function()
+      local LINK2 = "|cffa335ee|Hitem:401::::::::60:::::|h[Fixture Trinket]|h|r"
+      local function trinketSources()
+        local sources = fixtureSources()
+        sources[1].list = { { slot = "trinket1", name = "Fixture Trinket", itemID = 401, source = "Boss" },
+          { slot = "head", name = "Fixture Hood", itemID = 101, source = "Fixture Boss" } }
+        return sources
+      end
+
+      it("does not offer it in a neck, ring or trinket row's tooltip", function()
+        local t = loadAddon({ sources = trinketSources() })
+        bis("")
+        local trinket = t.row("Fixture Trinket")
+        trinket.scripts.OnEnter(trinket)
+        local lines = table.concat(_G.GameTooltip.lines, "\n")
+        assert.matches("Shift-click: link in chat.", lines, 1, true)
+        assert.is_nil(lines:find("Ctrl-click", 1, true))
+        _G.GameTooltip.lines = {}
+        local hood = t.row("Fixture Hood")
+        hood.scripts.OnEnter(hood)
+        assert.matches("Ctrl-click: dressing room.", table.concat(_G.GameTooltip.lines, "\n"), 1, true)
+      end)
+
+      it("says so when the dressing room can't show the item", function()
+        local t = loadAddon({ sources = trinketSources() })
+        t.game.names[401] = "Fixture Trinket"
+        t.game.links[401] = LINK2
+        _G.DressUpItemLink = function() return false end
+        bis("")
+        local trinket = t.row("Fixture Trinket")
+        t.game.modifier = "ctrl"
+        trinket.scripts.OnClick(trinket, "LeftButton")
+        assert.matches("Fixture Trinket: the dressing room can't show this item", t.all())
+        assert.is_nil(t.all():find("no dressing room", 1, true))
+      end)
+    end)
+
+    it("reports each different icon failure, with the item ID and stack for the error handler", function()
+      local t = loadAddon()
+      t.game.icons[101] = 135000
+      bis("")
+      local fail = "first broke"
+      _G.C_Item.GetItemIconByID = function() error(fail, 0) end
+      t.errors = {}
+      t.ns.Refresh()
+      t.ns.Refresh()
+      fail = "second broke"
+      t.ns.Refresh()
+      assert.are.equal(1, countLines(t, "error while reading item icons: first broke"))
+      assert.are.equal(1, countLines(t, "error while reading item icons: second broke"))
+      assert.matches("^BiS Checklist: error while reading item icons: first broke\nitem 101\n", t.errors[1])
+      assert.is_true(#t.errors[1] > #"BiS Checklist: error while reading item icons: first broke\nitem 101\n")
+    end)
+
     it("prints usage for an unknown /bis minimap argument, and changes nothing", function()
       local t = loadAddon()
       t.addonLoaded()

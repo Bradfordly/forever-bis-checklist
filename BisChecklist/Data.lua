@@ -124,7 +124,8 @@ local Data = {
       name = "Mobalytics",
       page = "Affliction raid list (preview)",
       retrieved = "2026-12-13",
-      note = "The add-on's first list; four item IDs and two sources since taken from Wowhead. "
+      note = "The add-on's first list; three item IDs and two sources since taken from Wowhead, and one ID "
+        .. "confirmed there. "
         .. "The Mobalytics page address was not recorded",
       list = {
         { slot = "head", name = "Shawl of the Seventh Vision", itemID = 279484,

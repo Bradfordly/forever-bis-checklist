@@ -3,10 +3,11 @@
 -- (PLAYER_REGEN_DISABLED), and nothing refreshes in combat. In combat, item tooltips get no lines and the row and
 -- tab tooltips do not show; the minimap button's tooltip only says it works out of combat.
 --
--- Every row shows its slot and the list's name for the item as soon as the window is built, before anything
--- asks the game for data, so a failure later on can never leave the window empty. Errors are caught and printed
--- in chat (the game hides Lua errors by default): every time for a typed command or a click, once for automatic
--- work.
+-- Every row shows its slot and the list's name for the item as soon as the window is built. Each row's text is set
+-- before its own icon lookup, and before anything else asks the game for data, so a failure later on can never
+-- leave the window empty. Errors are caught and printed in chat (the game hides Lua errors by default): every time
+-- for a typed command or a click on a row (with the item reads under it), once for automatic work. A click on a tab
+-- or the minimap button prints its own failure every time, and the automatic work under it once.
 
 local addonName, ns = ...
 local Core, Data, Api = ns.Core, ns.Data, ns.Api
@@ -29,6 +30,7 @@ local LIST_TOP, LIST_BOTTOM = -104, 26 -- the scrolling list, under the page lin
 -- the TODO under the name, then a divider and a gap before the next slot.
 local SLOT_X, ICON_X, ICON_SIZE = 4, 92, 26 -- the item's icon sits left of its name
 local NAME_X = ICON_X + ICON_SIZE + 6 -- the name, and the source and TODO under it
+local NO_DRESS_UP = { neck = true, finger1 = true, finger2 = true, trinket1 = true, trinket2 = true }
 local UNKNOWN_ICON = 134400 -- the question mark, for an entry with no item ID or one the game turned down
 local STATUS_WIDTH = 110
 local ROW_PAD_TOP, ROW_PAD_BOTTOM, LINE_GAP, ROW_GAP = 5, 6, 2, 4
@@ -115,7 +117,7 @@ local function guard(what, fn, ...)
   return Api.GuardOnce(what, fn, ...)
 end
 
--- Runs what a click asked for, with every error printed, as for a typed command.
+-- Runs what a click on a row asked for (one item's link), with every error printed, as for a typed command.
 local function clicked(what, fn, ...)
   typing = true
   Api.Guard(what, fn, ...)
@@ -311,7 +313,10 @@ local function showRowTooltip(self)
     if notInGame[id] then
       GameTooltip:AddLine("The game does not know this item ID.", 1, 0.5, 0.25, true)
     else
-      GameTooltip:AddLine("Shift-click: link in chat. Ctrl-click: dressing room.", 0.6, 0.6, 0.6)
+      -- The dressing room shows only what can be worn on the body: not a neck, a ring or a trinket.
+      local hint = NO_DRESS_UP[e.slot] and "Shift-click: link in chat."
+        or "Shift-click: link in chat. Ctrl-click: dressing room."
+      GameTooltip:AddLine(hint, 0.6, 0.6, 0.6)
     end
   end
   GameTooltip:Show()
@@ -347,8 +352,14 @@ local function clickRow(self)
     else
       Api.Print("open a chat line first (Enter), then shift-click the item.")
     end
-  elseif not Api.DressUp(link) then
-    Api.Print("this client has no dressing room.")
+  else
+    local shown, why = Api.DressUp(link)
+    if shown then return end
+    if why == Api.NO_API then
+      Api.Print("this client has no dressing room.")
+    else
+      Api.Print(e.name .. ": the dressing room can't show this item.")
+    end
   end
 end
 
@@ -541,17 +552,16 @@ end
 
 -- The item's icon, or the question mark for an entry with no item ID, one the game turned down, or one whose icon
 -- the game can't give. The icon comes from the item ID alone, so it shows before the item has loaded. A failing
--- lookup is reported once a session, under one label: it would otherwise fail the same way for every item.
-local iconFailed = false
+-- lookup is reported under one label, with the item ID and the stack after the error's first line: chat shows
+-- each different failure once a session, not once per item, and the error handler gets every one in full.
 local function iconFor(e)
   local id = e.itemID
   if type(id) ~= "number" or notInGame[id] then return UNKNOWN_ICON end
-  local ok, icon = pcall(Api.ItemIcon, id)
+  local ok, icon = xpcall(function() return Api.ItemIcon(id) end, Api.WithStack)
   if not ok then
-    if not iconFailed then
-      iconFailed = true
-      Api.Report("reading item icons", icon, true)
-    end
+    local text = tostring(icon)
+    local first, rest = text:match("^([^\n]*)\n?(.*)$")
+    Api.Report("reading item icons", first .. "\nitem " .. id .. "\n" .. rest, true)
     return UNKNOWN_ICON
   end
   return icon or UNKNOWN_ICON
@@ -659,7 +669,7 @@ local function buildTabs(f, p)
       if not (okWidth and type(textWidth) == "number" and textWidth > 0) then textWidth = 7 * #source.name end
       b.tabWidth = math.max(70, math.floor(textWidth) + 24)
       b:SetSize(b.tabWidth, TAB_HEIGHT)
-      b:SetScript("OnClick", function(self) clicked("switching lists", selectSource, self.source.key) end)
+      b:SetScript("OnClick", function(self) Api.Guard("switching lists", selectSource, self.source.key) end)
       b:SetScript("OnEnter", function(self) Api.GuardOnce("showing a tab tooltip", showTabTooltip, self) end)
       b:SetScript("OnLeave", function() Api.GuardOnce("hiding a tab tooltip", hideTooltip) end)
       p.tabs[i] = b
@@ -951,7 +961,7 @@ local function buildMinimapButton()
     border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
     b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
   end)
-  b:SetScript("OnClick", function() clicked("opening the window", clickButton) end)
+  b:SetScript("OnClick", function() Api.Guard("opening the window", clickButton) end)
   b:SetScript("OnEnter", function(self)
     Api.GuardOnce("showing the minimap button tooltip", showButtonTooltip, self)
   end)
