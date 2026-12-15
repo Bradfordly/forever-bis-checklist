@@ -152,14 +152,16 @@ function Core.IndexByItemID(list)
   return index
 end
 
-function Core.TooltipLine(indexed)
+-- "Best in slot: Head", or with a source name "Best in slot (Wowhead): Head".
+function Core.TooltipLine(indexed, sourceName)
   if not indexed then return nil end
   local labels = {}
   for i, key in ipairs(indexed.slots) do
     local slot = Core.GetSlot(key)
     labels[i] = slot and slot.label or tostring(key)
   end
-  return "Best in slot: " .. table.concat(labels, ", ")
+  local prefix = sourceName and ("Best in slot (" .. sourceName .. "): ") or "Best in slot: "
+  return prefix .. table.concat(labels, ", ")
 end
 
 -- Slots that may share one item ID: a player can wear two copies of a ring or trinket.
@@ -193,6 +195,154 @@ function Core.Validate(list)
     end
   end
   return problems
+end
+
+-- --- Sources ------------------------------------------------------------------------------------------------
+-- A source is one site's list, shown on its own tab:
+--   { key = "wowhead", name = "Wowhead", list = { entries }, page = "Raid BiS", url = "https://...",
+--     retrieved = "2026-12-14", note = optional }
+-- url may be left out only when the page could not be recorded, and then the note says so.
+-- key is what /bis missing <source> takes and what the saved tab remembers: lower-case letters and digits.
+
+-- Lower case, letters and digits only: "Icy Veins" and "icy-veins" both read "icyveins".
+local function plain(text)
+  return (tostring(text):lower():gsub("[^%w]", ""))
+end
+
+-- The source a player named, by key or name, in any case and spacing, or by the start of one ("icy"). Nil when
+-- nothing matches, or when a start matches more than one source.
+function Core.FindSource(sources, text)
+  local wanted = plain(text or "")
+  if wanted == "" then return nil end
+  for _, source in ipairs(sources) do
+    if plain(source.key) == wanted or plain(source.name) == wanted then return source end
+  end
+  local found
+  for _, source in ipairs(sources) do
+    if plain(source.key):sub(1, #wanted) == wanted or plain(source.name):sub(1, #wanted) == wanted then
+      if found then return nil end
+      found = source
+    end
+  end
+  return found
+end
+
+-- The keys of all sources, in tab order, joined for a chat line.
+function Core.SourceKeys(sources)
+  local keys = {}
+  for i, source in ipairs(sources) do keys[i] = source.key end
+  return table.concat(keys, ", ")
+end
+
+local function nonEmpty(v) return type(v) == "string" and v ~= "" end
+
+-- Returns a list of problem strings for the sources and every list in them; empty when all is fine.
+function Core.ValidateSources(sources)
+  local problems = {}
+  local function add(where, msg) problems[#problems + 1] = where .. ": " .. msg end
+  if type(sources) ~= "table" or #sources == 0 then
+    add("sources", "none")
+    return problems
+  end
+  local keys = {}
+  for i, source in ipairs(sources) do
+    local where = "source " .. i
+    if type(source) ~= "table" then
+      add(where, "not a table")
+    else
+      if type(source.key) ~= "string" or not source.key:match("^[a-z0-9]+$") then
+        add(where, "key must be lower-case letters and digits")
+      elseif keys[source.key] then
+        add(where, "duplicate key " .. source.key)
+      else
+        keys[source.key] = true
+        where = "source " .. source.key
+      end
+      if not nonEmpty(source.name) then add(where, "no name") end
+      if not nonEmpty(source.page) then add(where, "no page name") end
+      if source.url == nil then
+        -- Only a list whose page could not be recorded goes without one, and its note must say why.
+        if not nonEmpty(source.note) then add(where, "no url, and no note saying why") end
+      elseif type(source.url) ~= "string" or not source.url:match("^https://[%w%.%-]+/%S*$") then
+        add(where, "url must be an https:// address")
+      end
+      if type(source.retrieved) ~= "string" or not source.retrieved:match("^%d%d%d%d%-%d%d%-%d%d$") then
+        add(where, "retrieved must be a date, YYYY-MM-DD")
+      end
+      if type(source.list) ~= "table" or #source.list == 0 then
+        add(where, "no list")
+      else
+        for _, problem in ipairs(Core.Validate(source.list)) do add(where, problem) end
+      end
+    end
+  end
+  return problems
+end
+
+-- --- Saved settings -----------------------------------------------------------------------------------------
+
+Core.DEFAULT_MINIMAP_ANGLE = 225 -- degrees, counter-clockwise from the right: the bottom left of the minimap
+
+-- The window's size in pixels: the default, and the smallest and largest it can be dragged to.
+Core.WINDOW = { width = 720, height = 560, minWidth = 560, minHeight = 320, maxWidth = 1400, maxHeight = 1200 }
+
+local function finite(v)
+  return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+-- A width and height kept within Core.WINDOW's bounds; the default for any that is not a number.
+function Core.WindowSize(width, height)
+  local w = Core.WINDOW
+  width = finite(width) and math.min(math.max(width, w.minWidth), w.maxWidth) or w.width
+  height = finite(height) and math.min(math.max(height, w.minHeight), w.maxHeight) or w.height
+  return width, height
+end
+
+-- Makes what the game saved (anything, or nil on a first login) usable, in place where it is a table so the game
+-- saves the same table: source is a known source key (the first source's otherwise), minimap.hide is true or
+-- false, minimap.angle a number of degrees in [0, 360), and window.width and window.height the window's size.
+function Core.Settings(saved, sources)
+  local s = type(saved) == "table" and saved or {}
+  local known = false
+  for _, source in ipairs(sources) do
+    if source.key == s.source then known = true end
+  end
+  if not known then s.source = sources[1] and sources[1].key or nil end
+  if type(s.minimap) ~= "table" then s.minimap = {} end
+  local m = s.minimap
+  m.hide = m.hide == true
+  m.angle = (finite(m.angle) and m.angle or Core.DEFAULT_MINIMAP_ANGLE) % 360
+  if type(s.window) ~= "table" then s.window = {} end
+  s.window.width, s.window.height = Core.WindowSize(s.window.width, s.window.height)
+  return s
+end
+
+-- --- Window layout ------------------------------------------------------------------------------------------
+
+-- Stacks rows of the given heights one under the other, gap pixels apart: returns each row's top as a distance
+-- from the top of the list, and the list's total height.
+function Core.StackRows(heights, gap)
+  local tops, y = {}, 0
+  for i, h in ipairs(heights) do
+    if i > 1 then y = y + gap end
+    tops[i] = y
+    y = y + h
+  end
+  return tops, y
+end
+
+-- --- Minimap button position -------------------------------------------------------------------------------
+
+-- The angle in degrees, in [0, 360), of the point (dx, dy) from the minimap's centre: 0 to the right, 90 above.
+function Core.AngleOf(dx, dy)
+  if dx == 0 and dy == 0 then return Core.DEFAULT_MINIMAP_ANGLE end
+  return math.deg(math.atan2(dy, dx)) % 360
+end
+
+-- The button's offset from the minimap's centre for an angle and a distance.
+function Core.MinimapOffset(angle, radius)
+  local a = math.rad(angle)
+  return math.cos(a) * radius, math.sin(a) * radius
 end
 
 if type(ns) == "table" then

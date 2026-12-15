@@ -17,6 +17,9 @@
 --                        them fire with a number and a boolean). That the boolean is false for an ID the server
 --                        does not know is Blizzard's docs only.
 --   C_Timer.After        exists in game
+--   C_Item.GetItemInfo / GetItemInfo, GameTooltip:SetItemByID / SetHyperlink, ChatEdit_InsertLink,
+--   DressUpItemLink, IsShiftKeyDown, IsControlKeyDown, GetCursorPosition
+--                        unverified in game: Blizzard's docs and modern clients only. Each is checked or guarded
 --   scriptErrors         CVar, 0 by default: Lua errors are hidden from the player, hence Api.Report
 
 local _, ns = ...
@@ -170,6 +173,59 @@ function Api.ItemName(id)
   if type(name) ~= "string" or name == "" then return nil end
   local quality = C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(id)
   return name, type(quality) == "number" and quality or nil
+end
+
+-- The item's link ("|cff...|Hitem:...|h[Name]|h|r", in its quality colour), or nil when the client has not loaded the
+-- item. From GetItemInfo's second value: C_Item.GetItemInfo where the client has it, else the old global. (The
+-- client's C_Item.GetItemLink takes an item location, a bag or equipment slot, not an item ID.)
+function Api.ItemLink(id)
+  local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  if not getInfo then return nil end
+  local _, link = getInfo(id)
+  if issecretvalue and issecretvalue(link) then return nil end
+  if type(link) ~= "string" or not link:find("|H", 1, true) then return nil end
+  return link
+end
+
+-- Fills a tooltip with the game's own tooltip for an item: by ID, or from its link on a client without
+-- SetItemByID. Returns false when neither is possible.
+function Api.SetTooltipItem(tooltip, id, link)
+  if tooltip.SetItemByID then
+    tooltip:SetItemByID(id)
+    return true
+  end
+  if link and tooltip.SetHyperlink then
+    tooltip:SetHyperlink(link)
+    return true
+  end
+  return false
+end
+
+-- Puts a link in the chat line being typed. Returns false when there is no chat line open, or no way to add it.
+function Api.InsertChatLink(link)
+  if not ChatEdit_InsertLink then return false end
+  return ChatEdit_InsertLink(link) and true or false
+end
+
+-- Shows an item on the character in the dressing room. Returns false when the client has no dressing room.
+function Api.DressUp(link)
+  if DressUpItemLink then
+    DressUpItemLink(link)
+    return true
+  end
+  return false
+end
+
+-- "shift" or "ctrl" when that key is held (shift first), or nil.
+function Api.Modifier()
+  if IsShiftKeyDown and IsShiftKeyDown() then return "shift" end
+  if IsControlKeyDown and IsControlKeyDown() then return "ctrl" end
+  return nil
+end
+
+-- The cursor's position in screen pixels, unscaled.
+function Api.Cursor()
+  return GetCursorPosition()
 end
 
 -- Asks the client to load an item it has not loaded yet.

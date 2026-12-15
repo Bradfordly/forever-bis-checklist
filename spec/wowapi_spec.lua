@@ -4,7 +4,8 @@ local Core = require("Core")
 
 local STUBS = {
   "GetInventoryItemID", "C_Item", "InCombatLockdown", "TooltipDataProcessor", "Enum", "issecretvalue",
-  "geterrorhandler", "debugstack", "C_Timer",
+  "geterrorhandler", "debugstack", "C_Timer", "GetItemInfo", "ChatEdit_InsertLink", "DressUpItemLink",
+  "IsShiftKeyDown", "IsControlKeyDown",
 }
 
 -- Loads WowApi.lua the way the game does: with the add-on name and its shared table.
@@ -450,6 +451,72 @@ describe("WowApi", function()
       -- A typed command still prints.
       Api.Guard("testing", function() error("typed", 0) end)
       assert.are.equal(21, #printed)
+    end)
+  end)
+
+  describe("item links and clicks", function()
+    local LINK = "|cffa335ee|Hitem:5::::::::60:::::|h[Test]|h|r"
+
+    it("gives the link from C_Item.GetItemInfo, or the old GetItemInfo", function()
+      local Api = loadApi()
+      _G.C_Item = { GetItemInfo = function(id) if id == 5 then return "Test", LINK end end }
+      assert.are.equal(LINK, Api.ItemLink(5))
+      assert.is_nil(Api.ItemLink(6))
+      _G.C_Item = {}
+      _G.GetItemInfo = function() return "Test", LINK end
+      assert.are.equal(LINK, Api.ItemLink(5))
+    end)
+
+    it("gives no link for a value that is not one, or a secret one", function()
+      local Api = loadApi()
+      _G.GetItemInfo = function() return "Test", "Test" end
+      assert.is_nil(Api.ItemLink(5))
+      _G.GetItemInfo = function() return "Test", LINK end
+      _G.issecretvalue = function() return true end
+      assert.is_nil(Api.ItemLink(5))
+      _G.GetItemInfo = nil
+      _G.issecretvalue = nil
+      assert.is_nil(Api.ItemLink(5))
+    end)
+
+    it("fills a tooltip by ID, or by link, or says it can't", function()
+      local Api = loadApi()
+      local got = {}
+      local byID = { SetItemByID = function(_, id) got.id = id end }
+      assert.is_true(Api.SetTooltipItem(byID, 5, LINK))
+      assert.are.equal(5, got.id)
+      local byLink = { SetHyperlink = function(_, link) got.link = link end }
+      assert.is_true(Api.SetTooltipItem(byLink, 5, LINK))
+      assert.are.equal(LINK, got.link)
+      assert.is_false(Api.SetTooltipItem(byLink, 5, nil))
+      assert.is_false(Api.SetTooltipItem({}, 5, LINK))
+    end)
+
+    it("puts a link in chat only when a chat line takes it", function()
+      local Api = loadApi()
+      assert.is_false(Api.InsertChatLink(LINK))
+      _G.ChatEdit_InsertLink = function() return false end
+      assert.is_false(Api.InsertChatLink(LINK))
+      _G.ChatEdit_InsertLink = function() return true end
+      assert.is_true(Api.InsertChatLink(LINK))
+    end)
+
+    it("opens the dressing room when the client has one", function()
+      local Api = loadApi()
+      assert.is_false(Api.DressUp(LINK))
+      local dressed
+      _G.DressUpItemLink = function(link) dressed = link end
+      assert.is_true(Api.DressUp(LINK))
+      assert.are.equal(LINK, dressed)
+    end)
+
+    it("says which modifier key is held, shift first", function()
+      local Api = loadApi()
+      assert.is_nil(Api.Modifier())
+      _G.IsControlKeyDown = function() return true end
+      assert.are.equal("ctrl", Api.Modifier())
+      _G.IsShiftKeyDown = function() return true end
+      assert.are.equal("shift", Api.Modifier())
     end)
   end)
 end)
