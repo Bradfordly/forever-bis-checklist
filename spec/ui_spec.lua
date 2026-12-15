@@ -6,7 +6,7 @@ local FILES = { "Boot.lua", "Core.lua", "Data.lua", "WowApi.lua", "UI.lua" }
 local GLOBALS = {
   "CreateFrame", "UIParent", "UISpecialFrames", "SlashCmdList", "GameTooltip", "SLASH_BISCHECKLIST1",
   "SLASH_BISCHECKLIST2", "GetInventoryItemID", "C_Item", "C_Timer", "InCombatLockdown", "TooltipDataProcessor",
-  "Enum", "geterrorhandler",
+  "Enum", "geterrorhandler", "GameFontHighlightSmall",
 }
 
 local FIXTURE = {
@@ -20,7 +20,7 @@ local function noop() end
 
 -- A stub widget. Unknown methods are no-ops; game, when given, can make some of them fail.
 local function newWidget(name, game)
-  local w = { name = name, scripts = {}, events = {}, shown = true, lines = {}, fontStrings = {} }
+  local w = { name = name, scripts = {}, events = {}, shown = true, lines = {}, fontStrings = {}, points = {} }
   function w:SetScript(kind, fn) self.scripts[kind] = fn end
   function w:RegisterEvent(event)
     if game and game.failEvent == event then error("cannot register " .. event) end
@@ -46,6 +46,21 @@ local function newWidget(name, game)
   function w:StartMoving() self.moving = true end
   function w:RegisterForDrag(button) self.drag = button end
   function w:SetWordWrap(wrap) self.wordWrap = wrap end
+  function w:SetPoint(...) self.points[#self.points + 1] = { ... } end
+  function w:SetWidth(width) self.width = width end
+  function w:GetWidth() return self.width end
+  function w:GetText() return self.text end
+  function w:IsVisible() return self.shown end
+  function w:SetFontObject(font) self.fontObject = font end
+  function w:GetFont()
+    if self.fontObject then return "Fonts\\FRIZQT__.TTF", 10, "" end
+    if game and game.noFont == self.font then return nil end
+    return "Fonts\\ARIALN.TTF", 10, ""
+  end
+  function w:GetFrameStrata()
+    if game and game.failGetter then error("no strata") end
+    return "DIALOG"
+  end
   w.CreateFontString = function(_, _, _, font)
     if game and game.failFont == font then error("no font " .. font) end
     local fs = newWidget(nil, game)
@@ -89,6 +104,7 @@ local function loadAddon(opts)
   _G.SlashCmdList = {}
   _G.GameTooltip = newWidget("GameTooltip")
   _G.GameTooltip.shown = false
+  _G.GameFontHighlightSmall = { name = "GameFontHighlightSmall" }
   _G.GetInventoryItemID = function()
     game.inventoryCalls = game.inventoryCalls + 1
     return nil
@@ -388,6 +404,41 @@ describe("UI", function()
       assert.are.equal(1, t.count(function(f) return rawget(f, "name") == "BisChecklistFrame" end))
       assert.are.equal(2, t.count(function(f) return rawget(f, "parent") == frame and f.kind == "Frame" end))
       assert.are.same({ "BisChecklistFrame" }, _G.UISpecialFrames)
+    end)
+
+    -- The owner's report on a5f8b73: the window and its summary line showed in game, but no row did. The summary
+    -- line is drawn by the window frame itself; the rows' text was drawn by a child frame of each row.
+    it("draws each row's text on the window frame, anchored to the window, like the summary line", function()
+      local t = loadAddon()
+      bis("")
+      local frame = t.mainFrame()
+      local own = {}
+      for _, fs in ipairs(frame.fontStrings) do own[fs] = true end
+      for _, name in ipairs({ "Fixture Hood", "Fixture Chain" }) do
+        local r = t.row(name)
+        assert.are.equal(0, #r.fontStrings, name)
+        for _, key in ipairs({ "slot", "name", "status", "todo", "source" }) do
+          local fs = r[key]
+          assert.is_true(own[fs] == true, name .. " " .. key)
+          assert.are.equal(1, #fs.points, name .. " " .. key)
+          assert.are.equal(frame, fs.points[1][2], name .. " " .. key)
+          assert.is_true(fs.width > 0, name .. " " .. key)
+        end
+      end
+      -- Rows are placed one under the other, and inside the window.
+      local hood, chain = t.row("Fixture Hood").name.points[1], t.row("Fixture Chain").name.points[1]
+      assert.is_true(chain[5] < hood[5])
+      assert.is_true(hood[5] < 0 and hood[4] > 0)
+    end)
+
+    it("gives a row's text the standard font when its font template gave it none", function()
+      local t = loadAddon()
+      t.game.noFont = "GameFontDisableSmall"
+      bis("")
+      local r = t.row("Fixture Hood")
+      assert.are.equal(_G.GameFontHighlightSmall, r.source.fontObject)
+      assert.is_nil(r.name.fontObject)
+      assert.are.equal("Fixture Boss", r.source.text)
     end)
 
     it("lets Escape close it", function()
@@ -939,6 +990,52 @@ describe("UI", function()
       bis("check")
       assert.matches("item 101: OK, Can't check", t.all())
       assert.matches("Neck: Fixture Chain: no item ID in the list", t.all())
+    end)
+
+    describe("window report", function()
+      it("says the window has not been opened yet", function()
+        local t = loadAddon()
+        bis("check")
+        assert.matches("Window: not opened yet this session", t.printed[#t.printed])
+        assert.is_nil(t.mainFrame())
+      end)
+
+      it("prints the window's size and the first row's visibility, size and text", function()
+        local t = loadAddon()
+        bis("")
+        t.printed = {}
+        bis("check")
+        local all = t.all()
+        assert.matches("Window: shown yes, visible yes, size", all, 1, true)
+        assert.matches("strata DIALOG", all, 1, true)
+        assert.matches("Row 1 mouse frame: visible yes", all, 1, true)
+        assert.matches("Row 1 name: visible yes, text \"Fixture Hood\", size 430 x", all, 1, true)
+        assert.matches("font Fonts\\ARIALN.TTF 10", all, 1, true)
+        -- After the item lines.
+        assert.matches("^Head: Fixture Hood", t.printed[1])
+      end)
+
+      it("shows ? for a value the client refuses, and prints the rest", function()
+        local t = loadAddon()
+        bis("")
+        t.game.failGetter = true
+        t.printed = {}
+        bis("check")
+        local all = t.all()
+        assert.matches("strata ?, level", all, 1, true)
+        assert.matches("Row 1 name: visible yes", all, 1, true)
+        assert.is_nil(all:find("error while", 1, true))
+      end)
+
+      it("escapes | in the row's text", function()
+        local t = loadAddon()
+        t.game.names[101] = "Fixture Hood"
+        t.game.quality[101] = 3
+        bis("")
+        t.printed = {}
+        bis("check")
+        assert.matches("text \"||cff0070ddFixture Hood||r\"", t.all(), 1, true)
+      end)
     end)
   end)
 

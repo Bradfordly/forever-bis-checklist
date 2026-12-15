@@ -89,7 +89,9 @@ load on Classic Era clients.
 - `/bis missing` prints what you don't have yet, with sources, to chat. An item whose ID the game turned down is
   marked "not in the game"; one whose count the game could not give is marked "can't check".
 - `/bis check` prints, for each entry, what the game says about its item ID: the game's name for it, "not loaded
-  yet" (run it again a moment later), or that the game does not know the ID.
+  yet" (run it again a moment later), or that the game does not know the ID. Then it prints what the window looks like
+  to the game: whether it is shown and visible, its size, strata and level, and the first row's visibility, size,
+  text and font. If the window shows no rows, please report these lines.
 
 Statuses: **Equipped**, **In bags**, **In bank**, **Missing**, and **Unknown item** for list entries whose item ID
 isn't known yet. Bag and bank counts come from the game's item count (`C_Item.GetItemCount`). An item listed for
@@ -114,6 +116,11 @@ the error itself: type `/console scriptErrors 1` and `/reload` to see it. Please
 
 The first version (6a11c33) was installed in game once: the window opened with no items in it, and no error showed.
 The cause was not found; the window now fills its rows before any game call and prints errors in chat (above).
+The build after that (a5f8b73) still showed the window and its summary line but no rows, again with no error. The
+summary line is drawn by the window frame itself, while each row's text was drawn by a child frame of that row. The
+row text is now drawn by the window frame too, anchored to the window, and takes the standard small font if its font
+template gave it none. Whether that fixes it is unverified in game; `/bis check` now ends with lines that describe
+the window and its first row (see Use).
 Beyond that, nothing here has been checked in game. These assumptions in particular need checking:
 
 - `C_Item.GetItemCount` with `includeBank` counts the bank. ForeverAPI confirms only that the function exists, returns

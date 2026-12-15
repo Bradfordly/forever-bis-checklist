@@ -12,6 +12,8 @@ local Core, Data, Api = ns.Core, ns.Data, ns.Api
 local NAME = "BisChecklistFrame"
 local ROW_HEIGHT = 38 -- 16 rows: the window is 678 px tall, so it fits a 768 px screen
 local WIDTH = 660
+local ROWS_TOP = -50 -- the first row's top, from the window's top
+local ROW_LEFT = 10
 local TEMPLATE = "BasicFrameTemplateWithInset"
 local TODO_COLOR = "ffff8040"
 local GREY = "ff9d9d9d"
@@ -247,13 +249,30 @@ local function newWindow()
   return f
 end
 
+-- A font string drawn by the window frame itself. If the font template gave it no font (a template this client
+-- lacks), it takes the game's standard small font, as a font string with no font draws nothing. That fallback is
+-- optional: if the client refuses it, the font string is still made.
+local function newText(f, font)
+  local fs = f:CreateFontString(nil, "OVERLAY", font)
+  pcall(function()
+    if not fs:GetFont() and GameFontHighlightSmall then fs:SetFontObject(GameFontHighlightSmall) end
+  end)
+  return fs
+end
+
 -- Builds row i, carrying on from what a failed try left in parts.
+--
+-- The text is drawn by the window frame itself, like the title and the summary line, and anchored to the window.
+-- In game (a5f8b73, client 16001) the window and its summary line showed but no row did, with no error. In that
+-- version each row's text was drawn by the row's own child frame. The text no longer depends on that child frame's
+-- level, size or visibility. The child frame is still there, invisible, for the mouse (tooltip and drag).
 local function buildRow(f, i, parts)
+  local top = ROWS_TOP - (i - 1) * ROW_HEIGHT
   if not parts.frame then
     -- An invisible frame over the row shows the full source and TODO on hover.
     local r = CreateFrame("Frame", nil, f)
-    r:SetPoint("TOPLEFT", 10, -50 - (i - 1) * ROW_HEIGHT)
-    r:SetSize(WIDTH - 20, ROW_HEIGHT)
+    r:SetPoint("TOPLEFT", f, "TOPLEFT", ROW_LEFT, top)
+    r:SetSize(WIDTH - 2 * ROW_LEFT, ROW_HEIGHT)
     r:EnableMouse(true)
     r:SetScript("OnEnter", function(self) Api.GuardOnce("showing a row tooltip", showRowTooltip, self) end)
     r:SetScript("OnLeave", function() Api.GuardOnce("hiding a row tooltip", hideRowTooltip) end)
@@ -265,36 +284,35 @@ local function buildRow(f, i, parts)
     parts.frame = r
   end
   local r = parts.frame
-  local function text(key, font, setup)
+  -- x and y are from the row's top left corner, but the anchor is the window's.
+  local function text(key, font, x, y, setup)
     if parts[key] then return end
-    local fs = r:CreateFontString(nil, "OVERLAY", font)
+    local fs = newText(f, font)
+    fs:SetPoint("TOPLEFT", f, "TOPLEFT", ROW_LEFT + x, top + y)
     setup(fs)
     parts[key] = fs
   end
-  text("slot", "GameFontNormalSmall", function(fs)
-    fs:SetPoint("TOPLEFT", 4, -2)
+  text("slot", "GameFontNormalSmall", 4, -2, function(fs)
     fs:SetWidth(80)
     fs:SetJustifyH("LEFT")
   end)
-  text("name", "GameFontHighlightSmall", function(fs)
-    fs:SetPoint("TOPLEFT", 88, -2)
+  text("name", "GameFontHighlightSmall", 88, -2, function(fs)
     fs:SetWidth(430)
     fs:SetJustifyH("LEFT")
     fs:SetWordWrap(false) -- a long name with "(list: ...)" must not run into the TODO line below
   end)
-  text("status", "GameFontHighlightSmall", function(fs)
-    fs:SetPoint("TOPRIGHT", -4, -2)
+  -- The status sits at the row's right edge, after the name.
+  text("status", "GameFontHighlightSmall", 522, -2, function(fs)
+    fs:SetWidth(WIDTH - 2 * ROW_LEFT - 526)
     fs:SetJustifyH("RIGHT")
   end)
   -- TODO on its own line, above the source, so it is never cut off by a long source.
-  text("todo", "GameFontHighlightSmall", function(fs)
-    fs:SetPoint("TOPLEFT", 88, -14)
+  text("todo", "GameFontHighlightSmall", 88, -14, function(fs)
     fs:SetWidth(WIDTH - 112)
     fs:SetJustifyH("LEFT")
     fs:SetWordWrap(false)
   end)
-  text("source", "GameFontDisableSmall", function(fs)
-    fs:SetPoint("TOPLEFT", 88, -26)
+  text("source", "GameFontDisableSmall", 88, -26, function(fs)
     fs:SetWidth(WIDTH - 112)
     fs:SetJustifyH("LEFT")
     fs:SetWordWrap(false)
@@ -361,13 +379,13 @@ local function buildFrame()
     p.placed = true
   end
   if not p.title then
-    local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    local title = newText(f, "GameFontHighlight")
     title:SetPoint("TOP", 0, -5)
     title:SetText("Best in slot: " .. Data.name)
     p.title = title
   end
   if not p.header then
-    local h = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    local h = newText(f, "GameFontNormal")
     h:SetPoint("TOPLEFT", 14, -32)
     p.header = h
   end
@@ -449,7 +467,62 @@ local function printMissing()
   if not any then Api.Print("you have every item on the list.") end
 end
 
--- /bis check: one line per entry with what the game says about its item ID, for checking the list in game.
+-- --- What the window looks like to the game (for /bis check) -----------------------------------------------
+
+-- obj:method() as text: numbers rounded, true and false as yes and no, text escaped and cut short. Each call is
+-- guarded on its own, so a getter the client lacks or refuses shows as "?" and the rest still print.
+local function readValues(obj, method)
+  local function pack(...) return { n = select("#", ...), ... } end
+  local res = pack(pcall(function() return obj[method](obj) end))
+  if not res[1] then return { "?" } end
+  local out = {}
+  for i = 2, math.max(res.n, 2) do
+    local v = res[i]
+    if type(v) == "number" then
+      v = ("%.0f"):format(v)
+    elseif type(v) == "boolean" then
+      v = v and "yes" or "no"
+    elseif type(v) == "string" then
+      v = Api.Escape(#v > 60 and v:sub(1, 60) .. "..." or v)
+    else
+      v = tostring(v)
+    end
+    out[#out + 1] = v
+  end
+  return out
+end
+
+local function read(obj, method)
+  return table.concat(readValues(obj, method), " ")
+end
+
+-- Lines describing the window, the first row's mouse frame and its name text: shown, size, level and so on.
+local function windowReport()
+  if not frame then
+    return { "Window: not opened yet this session. Open it with /bis, then run /bis check again." }
+  end
+  local r = rows[1]
+  local lines = {
+    ("Window: shown %s, visible %s, size %s x %s, strata %s, level %s, alpha %s, scale %s"):format(
+      read(frame, "IsShown"), read(frame, "IsVisible"), read(frame, "GetWidth"), read(frame, "GetHeight"),
+      read(frame, "GetFrameStrata"), read(frame, "GetFrameLevel"), read(frame, "GetAlpha"),
+      read(frame, "GetEffectiveScale")),
+  }
+  if not r then
+    lines[#lines + 1] = "Row 1: not built."
+    return lines
+  end
+  lines[#lines + 1] = ("Row 1 mouse frame: visible %s, size %s x %s, level %s"):format(
+    read(r, "IsVisible"), read(r, "GetWidth"), read(r, "GetHeight"), read(r, "GetFrameLevel"))
+  local name = r.name
+  lines[#lines + 1] = ("Row 1 name: visible %s, text \"%s\", size %s x %s, text width %s, font %s, alpha %s"):format(
+    read(name, "IsVisible"), read(name, "GetText"), read(name, "GetWidth"), read(name, "GetHeight"),
+    read(name, "GetStringWidth"), read(name, "GetFont"), read(name, "GetAlpha"))
+  return lines
+end
+
+-- /bis check: one line per entry with what the game says about its item ID, for checking the list in game, then
+-- what the window looks like to the game.
 local function printCheck()
   requestItems()
   for _, row in ipairs(currentRows(readSnapshot())) do
@@ -474,6 +547,7 @@ local function printCheck()
     end
     Api.Print(("%s: %s: %s"):format(row.slotLabel, e.name, said))
   end
+  for _, line in ipairs(windowReport()) do Api.Print(line) end
 end
 
 local function toggleWindow()
