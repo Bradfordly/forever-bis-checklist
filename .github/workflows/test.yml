@@ -11,18 +11,76 @@ permissions:
 jobs:
   busted:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      # WoW runs Lua 5.1, so the add-on is tested on 5.1.
-      - uses: leafo/gh-actions-lua@32909a2dea0a48c433aec79e7fcd31b4cd55800f # v13
-        with:
-          luaVersion: "5.1"
-      - uses: leafo/gh-actions-luarocks@1c4a92caecc8f6850f673cbadfd57b3e555417ce # v6
-      - run: luarocks install busted 2.3.0-1
-      - run: luarocks install luacheck 1.2.0-1
+      # WoW runs Lua 5.1, so the add-on is tested on 5.1. Lua, LuaRocks and every rock below are downloaded here
+      # and checked against a SHA-256: they are pinned by content, not only by version, and a changed file fails
+      # the job instead of running.
+      - name: Install Lua 5.1.5 and LuaRocks 3.12.2
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          fetch() {
+            curl --proto '=https' -fsSL --connect-timeout 10 --max-time 120 -o "$1" "$2"
+            echo "$3  $1" | sha256sum -c -
+          }
+          fetch lua.tar.gz https://www.lua.org/ftp/lua-5.1.5.tar.gz \
+            2640fc56a795f29d28ef15e13c34a47e223960b0240e8cb0a82d9b0738695333
+          tar -xzf lua.tar.gz
+          # Lua's linux build without readline (not needed here), with dlopen for the rocks' C modules.
+          make -C lua-5.1.5/src all MYCFLAGS="-DLUA_USE_POSIX -DLUA_USE_DLOPEN" MYLIBS="-Wl,-E -ldl"
+          sudo make -C lua-5.1.5 install
+          fetch luarocks.tar.gz https://luarocks.github.io/luarocks/releases/luarocks-3.12.2.tar.gz \
+            b0e0c85205841ddd7be485f53d6125766d18a81d226588d2366931e9a1484492
+          tar -xzf luarocks.tar.gz
+          cd luarocks-3.12.2
+          ./configure --with-lua=/usr/local
+          make
+          sudo make install
+          lua -v
+          luarocks --version
+      # Every rock, dependencies included, from its own checked file and without resolving dependencies, so
+      # nothing else is fetched.
+      - name: Install busted and luacheck
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          fetch() {
+            curl --proto '=https' -fsSL --connect-timeout 10 --max-time 120 -o "$1" "$2"
+            echo "$3  $1" | sha256sum -c -
+          }
+          while read -r rock sum; do
+            fetch "$rock.src.rock" "https://luarocks.org/$rock.src.rock" "$sum"
+            sudo luarocks install --deps-mode=none "$rock.src.rock"
+          done <<'ROCKS'
+          lua_cliargs-3.0.2-1 a2dfbd3f0236eaf4b0421dbd06a631d92b550335eb263b7283e1161a6e90d92e
+          luasystem-0.7.1-1 8c117ec62b223333d8494c5dd2158bffb972ac7cf501ac8d0eb0e856211383ed
+          dkjson-2.11-1 ddf3444076d3cf9a63dd797e56cbcf764e0d121de8456bc23a7d7acb4dcb1506
+          say-1.4.1-3 90a1c0253ec38d6628007eef0b424d0707d0f3e0442fce478a627111eb02bb07
+          luassert-1.9.0-1 146a7b2ec8e0cadf7dbca6dc993debcd2090e0e4fdf5c632d9f4ec20670357dd
+          luafilesystem-1.9.0-1 3de68d619f6ad95a27f4728814375447d921305194b7050dee6199057c31282f
+          penlight-1.15.0-1 ba138b8bbc916f42adb5b876c48d254114f416e8867902f8c34fea2788140973
+          argparse-0.7.2-1 c122a25224876e93bd380ceb51af28cd8a72296e098b2eed4f06d85f54f1a0b4
+          busted-2.3.0-1 4dabcc22c9610a0d7269cfe68318d68ed9a2daaeeddddc0f68b873af9883e72e
+          luacheck-1.2.0-1 b1428283951e2a5f5f4011a0f57ce819af394421be631c910aa76c97ebad624f
+          ROCKS
+          # lua-term and mediator_lua have no .src.rock on luarocks.org: their rockspec and the source archive it
+          # names are checked instead, and the rock is built from that archive.
+          build() {
+            fetch "$1" "https://luarocks.org/$1" "$2"
+            fetch "$5.tar.gz" "$3" "$4"
+            tar -xzf "$5.tar.gz"
+            (cd "$5" && sudo luarocks make --deps-mode=none "../$1")
+          }
+          build lua-term-0.8-1.rockspec 401fdb79f234a0904805d68cf9afb3b904fc7539347fe6432d0c6ad487a4489c \
+            https://github.com/hoelzro/lua-term/archive/0.08.tar.gz \
+            8ff94f390ea9d98c734699373ca3b0ce500d651b2ab1cb8d7d2336fc5b79cded lua-term-0.08
+          build mediator_lua-1.1.2-0.rockspec 751debefe0aa00fa93c0ae6371922055289e9948b0231d1430c214118fdb3f3b \
+            https://github.com/Olivine-Labs/mediator_lua/archive/v1.1.2-0.tar.gz \
+            faf5859fd2081be4e9e4fb8873a2dc65f7eff3fd93d6dd14da65f8e123fcff9b mediator_lua-1.1.2-0
       - run: luacheck BisChecklist spec
       - run: busted --verbose spec
 
@@ -36,3 +94,44 @@ jobs:
       # Windows PowerShell 5.1, the shell the install script is written for.
       - run: powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\test-install.ps1
         shell: cmd
+
+  # Secrets in any commit of the history, merge commits included: by default gitleaks skips a merge commit's own
+  # changes, so content added only while resolving a merge would go unseen. The release is pinned by version and
+  # checksum.
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install gitleaks 8.30.1
+        run: |
+          set -eu
+          file=gitleaks_8.30.1_linux_x64.tar.gz
+          curl --proto '=https' -fsSL --connect-timeout 10 --max-time 120 -o "$RUNNER_TEMP/$file" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$file"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/$file" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP" gitleaks
+      - run: >-
+          "$RUNNER_TEMP/gitleaks" git --redact --verbose --exit-code 1
+          --log-opts="--all --full-history --diff-merges=first-parent" .
+
+  # Mistakes in the workflow files themselves. The release is pinned by version and checksum.
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install actionlint 1.7.12
+        run: |
+          set -eu
+          file=actionlint_1.7.12_linux_amd64.tar.gz
+          curl --proto '=https' -fsSL --connect-timeout 10 --max-time 120 -o "$RUNNER_TEMP/$file" \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/$file"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/$file" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP" actionlint
+      - run: '"$RUNNER_TEMP/actionlint" -color'

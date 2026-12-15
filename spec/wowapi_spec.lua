@@ -4,7 +4,7 @@ local Core = require("Core")
 
 local STUBS = {
   "GetInventoryItemID", "C_Item", "InCombatLockdown", "TooltipDataProcessor", "Enum", "issecretvalue",
-  "geterrorhandler", "debugstack",
+  "geterrorhandler", "debugstack", "C_Timer",
 }
 
 -- Loads WowApi.lua the way the game does: with the add-on name and its shared table.
@@ -114,9 +114,7 @@ describe("WowApi", function()
       local rows = Core.Rows(list, snap)
       assert.are.equal(Core.EQUIPPED, rows[1].status)
       assert.are.equal(Core.MISSING, rows[2].status)
-      local missing = Core.Missing(list, snap)
-      assert.are.equal(1, #missing)
-      assert.are.equal("finger2", missing[1].entry.slot)
+      assert.are.equal("finger2", rows[2].entry.slot)
     end)
 
     it("never reports a negative count", function()
@@ -124,6 +122,23 @@ describe("WowApi", function()
       local snap = loadApi().Snapshot({ 5 })
       assert.are.equal(0, snap.bags[5])
       assert.are.equal(0, snap.bank[5])
+    end)
+
+    it("counts the other items when GetItemCount fails for one, and lists the failure", function()
+      stubGame({ counts = { [5] = { bags = 1 } } })
+      local inner = _G.C_Item.GetItemCount
+      _G.C_Item.GetItemCount = function(id, includeBank)
+        if id == 6 then error("bad item", 0) end
+        return inner(id, includeBank)
+      end
+      _G.debugstack = function() return "stub stack" end
+      local snap = loadApi().Snapshot({ 6, 5 })
+      assert.are.equal(1, snap.bags[5])
+      assert.is_nil(snap.bags[6])
+      assert.is_nil(snap.bank[6])
+      assert.matches("^bad item\n", snap.failed[6])
+      assert.matches("stub stack", snap.failed[6])
+      assert.is_nil(snap.failed[5])
     end)
 
     it("treats nil counts as zero", function()
@@ -223,8 +238,31 @@ describe("WowApi", function()
       Api.HookItemTooltips(function() error("boom") end)
       assert.has_no.errors(function() postCall({}, { id = 42 }) end)
       assert.are.equal(1, #printed)
-      assert.matches("tooltip error: .*boom", printed[1])
+      assert.matches("error while showing an item tooltip: .*boom", printed[1])
       assert.is_nil(printed[1]:find("handler broke", 1, true))
+    end)
+
+    it("prints an error once, however often the tooltip shows", function()
+      stubGame({})
+      stubTooltips()
+      local Api = loadApi()
+      local printed = {}
+      Api.Print = function(msg) printed[#printed + 1] = msg end
+      Api.HookItemTooltips(function() error("boom", 0) end)
+      postCall({}, { id = 42 })
+      postCall({}, { id = 42 })
+      assert.are.equal(1, #printed)
+    end)
+
+    it("leaves a forbidden tooltip alone", function()
+      stubGame({})
+      stubTooltips()
+      local called = false
+      loadApi().HookItemTooltips(function() called = true end)
+      postCall({ IsForbidden = function() return true end }, { id = 42 })
+      assert.is_false(called)
+      postCall({ IsForbidden = function() return false end }, { id = 42 })
+      assert.is_true(called)
     end)
 
     it("prints the original error when there is no error handler", function()
@@ -248,6 +286,170 @@ describe("WowApi", function()
       assert.has_no.errors(function() postCall({}, { id = 42 }) end)
       assert.matches("boom", reported)
       assert.is_nil(reported:find("stack broke", 1, true))
+    end)
+  end)
+
+  describe("ItemName", function()
+    it("returns the client's name and quality", function()
+      stubGame({})
+      _G.C_Item.GetItemNameByID = function(id) return id == 7 and "Seven" or nil end
+      _G.C_Item.GetItemQualityByID = function() return 4 end
+      local Api = loadApi()
+      local name, quality = Api.ItemName(7)
+      assert.are.equal("Seven", name)
+      assert.are.equal(4, quality)
+      assert.is_nil(Api.ItemName(8))
+    end)
+
+    it("is nil for an empty name, and when the client has no GetItemNameByID", function()
+      stubGame({})
+      _G.C_Item.GetItemNameByID = function() return "" end
+      assert.is_nil(loadApi().ItemName(7))
+      stubGame({})
+      assert.is_nil(loadApi().ItemName(7))
+    end)
+  end)
+
+  describe("RequestItem", function()
+    it("asks for an item the client has not loaded, and not for one it has", function()
+      stubGame({})
+      local asked = {}
+      _G.C_Item.RequestLoadItemDataByID = function(id) asked[#asked + 1] = id end
+      _G.C_Item.IsItemDataCachedByID = function(id) return id == 2 end
+      local Api = loadApi()
+      Api.RequestItem(1)
+      Api.RequestItem(2)
+      assert.are.same({ 1 }, asked)
+    end)
+
+    it("does nothing when the client cannot load items", function()
+      stubGame({})
+      assert.has_no.errors(function() loadApi().RequestItem(1) end)
+    end)
+  end)
+
+  describe("After", function()
+    it("uses C_Timer.After when the client has it", function()
+      stubGame({})
+      local delay, queued
+      _G.C_Timer = { After = function(s, fn) delay, queued = s, fn end }
+      local ran = false
+      loadApi().After(0.2, function() ran = true end)
+      assert.are.equal(0.2, delay)
+      assert.is_false(ran)
+      queued()
+      assert.is_true(ran)
+    end)
+
+    it("runs at once without C_Timer", function()
+      stubGame({})
+      local ran = false
+      loadApi().After(0.2, function() ran = true end)
+      assert.is_true(ran)
+    end)
+  end)
+
+  describe("Escape", function()
+    it("doubles every |", function()
+      stubGame({})
+      assert.are.equal("a||b||||c", loadApi().Escape("a|b||c"))
+      assert.are.equal("42", loadApi().Escape(42))
+    end)
+  end)
+
+  describe("Guard", function()
+    local function capture(Api)
+      local printed = {}
+      Api.Print = function(msg) printed[#printed + 1] = msg end
+      return printed
+    end
+
+    it("runs the function with its arguments and returns true", function()
+      stubGame({})
+      local got
+      assert.is_true(loadApi().Guard("testing", function(a, b, c) got = { a, b, c } end, 1, nil, 3))
+      assert.are.same({ 1, nil, 3 }, got)
+    end)
+
+    it("prints a failure, hands it with a stack to the error handler, and returns false", function()
+      stubGame({})
+      local reported
+      _G.geterrorhandler = function() return function(err) reported = err end end
+      _G.debugstack = function() return "stub stack" end
+      local Api = loadApi()
+      local printed = capture(Api)
+      assert.is_false(Api.Guard("testing", function() error("boom") end))
+      assert.matches("error while testing: .*boom", printed[1])
+      assert.is_nil(printed[1]:find("stub stack", 1, true))
+      assert.matches("^BiS Checklist: error while testing: .*boom", reported)
+      assert.matches("stub stack", reported)
+    end)
+
+    it("prints every failure, the same one too", function()
+      stubGame({})
+      local Api = loadApi()
+      local printed = capture(Api)
+      local function fail() error("same", 0) end
+      Api.Guard("testing", fail)
+      Api.Guard("testing", fail)
+      assert.are.equal(2, #printed)
+    end)
+
+    it("prints when there is no error handler", function()
+      stubGame({})
+      local Api = loadApi()
+      local printed = capture(Api)
+      assert.has_no.errors(function() Api.Guard("testing", function() error("boom") end) end)
+      assert.are.equal(1, #printed)
+      assert.matches("boom", printed[1])
+    end)
+
+    it("prints when the error handler throws", function()
+      stubGame({})
+      _G.geterrorhandler = function() return function() error("handler broke") end end
+      local Api = loadApi()
+      local printed = capture(Api)
+      assert.has_no.errors(function() Api.Guard("testing", function() error("boom") end) end)
+      assert.are.equal(1, #printed)
+      assert.is_nil(printed[1]:find("handler broke", 1, true))
+    end)
+
+    it("escapes | in the printed error", function()
+      stubGame({})
+      local Api = loadApi()
+      local printed = capture(Api)
+      Api.Guard("testing", function() error("a|r", 0) end)
+      assert.are.equal("error while testing: a||r", printed[1])
+    end)
+  end)
+
+  describe("GuardOnce", function()
+    it("prints the same failure once, but hands every one to the error handler", function()
+      stubGame({})
+      local handled = 0
+      _G.geterrorhandler = function() return function() handled = handled + 1 end end
+      local Api = loadApi()
+      local printed = {}
+      Api.Print = function(msg) printed[#printed + 1] = msg end
+      local function fail() error("same", 0) end
+      Api.GuardOnce("testing", fail)
+      Api.GuardOnce("testing", fail)
+      Api.GuardOnce("doing something else", fail)
+      assert.are.equal(2, #printed)
+      assert.are.equal(3, handled)
+    end)
+
+    it("stops printing after 20 different messages, and says so", function()
+      stubGame({})
+      local Api = loadApi()
+      local printed = {}
+      Api.Print = function(msg) printed[#printed + 1] = msg end
+      for i = 1, 25 do Api.GuardOnce("testing", function() error("error " .. i, 0) end) end
+      assert.are.equal(20, #printed)
+      assert.matches("further errors go to the error handler only", printed[20])
+      -- A typed command still prints.
+      Api.Guard("testing", function() error("typed", 0) end)
+      assert.are.equal(21, #printed)
     end)
   end)
 end)

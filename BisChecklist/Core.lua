@@ -3,7 +3,6 @@
 --
 -- A snapshot describes what the player has:
 --   { equipped = { [itemID] = count }, bags = { [itemID] = count }, bank = { [itemID] = count } }
--- (true in equipped counts as one copy.)
 -- WowApi.lua builds one in game; tests build them by hand. Snapshot counts never overlap:
 -- a worn copy is in equipped only, not also in bags.
 
@@ -62,10 +61,9 @@ function Core.IsOwned(status)
   return status == Core.EQUIPPED or status == Core.BAGS or status == Core.BANK
 end
 
--- How many copies a snapshot map holds: a count, or true for one (an older equipped set).
+-- How many copies a snapshot map holds.
 local function count(map, id)
   local n = map and map[id]
-  if n == true then return 1 end
   return type(n) == "number" and n or 0
 end
 
@@ -98,11 +96,6 @@ local function newAllocator(snapshot)
   end
 end
 
--- Status of one entry on its own. Core.Rows is the one to use for a whole list,
--- because it shares copies between entries with the same item ID.
-function Core.Status(entry, snapshot)
-  return newAllocator(snapshot)(entry)
-end
 
 local function sortedEntries(list)
   local copy = {}
@@ -129,30 +122,6 @@ function Core.Rows(list, snapshot)
     }
   end
   return rows
-end
-
--- Rows the player does not own: missing items and entries whose item is unknown.
-function Core.Missing(list, snapshot)
-  local out = {}
-  for _, row in ipairs(Core.Rows(list, snapshot)) do
-    if not Core.IsOwned(row.status) then out[#out + 1] = row end
-  end
-  return out
-end
-
-function Core.Summary(list, snapshot)
-  local sum = { total = 0, owned = 0, missing = 0, unknown = 0 }
-  for _, row in ipairs(Core.Rows(list, snapshot)) do
-    sum.total = sum.total + 1
-    if Core.IsOwned(row.status) then
-      sum.owned = sum.owned + 1
-    elseif row.status == Core.UNKNOWN then
-      sum.unknown = sum.unknown + 1
-    else
-      sum.missing = sum.missing + 1
-    end
-  end
-  return sum
 end
 
 -- Known item IDs, each once.
@@ -226,5 +195,8 @@ function Core.Validate(list)
   return problems
 end
 
-if type(ns) == "table" then ns.Core = Core end
+if type(ns) == "table" then
+  ns.Core = Core
+  if ns.loaded then ns.loaded["Core.lua"] = true end -- last: see Boot.lua
+end
 return Core

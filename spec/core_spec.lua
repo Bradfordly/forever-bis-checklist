@@ -42,42 +42,47 @@ describe("Core.SLOTS", function()
   end)
 end)
 
-describe("Core.Status", function()
+-- The status Core.Rows gives one entry on its own.
+local function status(entry, snap)
+  return Core.Rows({ entry }, snap)[1].status
+end
+
+describe("status of one entry", function()
   local entry = { slot = "head", name = "Test Hood", itemID = 101, source = "Boss A" }
 
   it("is equipped when the item is worn", function()
-    local s = snapshot({ equipped = { [101] = true } })
-    assert.are.equal(Core.EQUIPPED, Core.Status(entry, s))
+    local s = snapshot({ equipped = { [101] = 1 } })
+    assert.are.equal(Core.EQUIPPED, status(entry, s))
   end)
 
   it("is in bags when carried but not worn", function()
-    assert.are.equal(Core.BAGS, Core.Status(entry, snapshot({ bags = { [101] = 1 } })))
+    assert.are.equal(Core.BAGS, status(entry, snapshot({ bags = { [101] = 1 } })))
   end)
 
   it("is in the bank when only the bank has it", function()
-    assert.are.equal(Core.BANK, Core.Status(entry, snapshot({ bank = { [101] = 1 } })))
+    assert.are.equal(Core.BANK, status(entry, snapshot({ bank = { [101] = 1 } })))
   end)
 
   it("prefers bags over the bank", function()
     local s = snapshot({ bags = { [101] = 1 }, bank = { [101] = 2 } })
-    assert.are.equal(Core.BAGS, Core.Status(entry, s))
+    assert.are.equal(Core.BAGS, status(entry, s))
   end)
 
   it("is missing when the player has none", function()
-    assert.are.equal(Core.MISSING, Core.Status(entry, snapshot({})))
+    assert.are.equal(Core.MISSING, status(entry, snapshot({})))
   end)
 
   it("treats a zero count as not owned", function()
-    assert.are.equal(Core.MISSING, Core.Status(entry, snapshot({ bags = { [101] = 0 }, bank = { [101] = 0 } })))
+    assert.are.equal(Core.MISSING, status(entry, snapshot({ bags = { [101] = 0 }, bank = { [101] = 0 } })))
   end)
 
   it("is unknown when the entry has no item ID", function()
     local noID = { slot = "neck", name = "Test Chain", todo = "item ID unknown" }
-    assert.are.equal(Core.UNKNOWN, Core.Status(noID, snapshot({})))
+    assert.are.equal(Core.UNKNOWN, status(noID, snapshot({})))
   end)
 
   it("treats a missing snapshot as owning nothing", function()
-    assert.are.equal(Core.MISSING, Core.Status(entry, nil))
+    assert.are.equal(Core.MISSING, status(entry, nil))
   end)
 end)
 
@@ -93,7 +98,7 @@ end)
 
 describe("Core.Rows", function()
   it("returns one row per entry, sorted by slot order, with status", function()
-    local s = snapshot({ equipped = { [301] = true }, bank = { [202] = 1 } })
+    local s = snapshot({ equipped = { [301] = 1 }, bank = { [202] = 1 } })
     local rows = Core.Rows(sampleList(), s)
     assert.are.equal(5, #rows)
     local order = {}
@@ -111,29 +116,6 @@ describe("Core.Rows", function()
     Core.Rows(list, snapshot({}))
     assert.are.equal("head", list[1].slot)
     assert.are.equal("chest", list[5].slot)
-  end)
-end)
-
-describe("Core.Missing", function()
-  it("returns rows the player does not own, including unknown items", function()
-    local s = snapshot({ equipped = { [101] = true }, bags = { [201] = 1 } })
-    local missing = Core.Missing(sampleList(), s)
-    local names = {}
-    for i, row in ipairs(missing) do names[i] = row.entry.name end
-    assert.are.same({ "Test Chain", "Test Robe", "Ring Two" }, names)
-  end)
-
-  it("is empty when everything is owned", function()
-    local list = { { slot = "head", name = "A", itemID = 1, source = "x" } }
-    assert.are.same({}, Core.Missing(list, snapshot({ bank = { [1] = 1 } })))
-  end)
-end)
-
-describe("Core.Summary", function()
-  it("counts owned, missing and unknown", function()
-    local s = snapshot({ equipped = { [101] = true }, bags = { [201] = 1 } })
-    local sum = Core.Summary(sampleList(), s)
-    assert.are.same({ total = 5, owned = 2, missing = 2, unknown = 1 }, sum)
   end)
 end)
 
@@ -221,8 +203,7 @@ describe("Core has no WoW globals", function()
     local snap = { equipped = { [1] = 1 }, bags = { [2] = 1 }, bank = {} }
     local clean = { list[1], list[2], list[3], list[4] }
     mod.Rows(clean, nil)
-    mod.Missing(clean, snap)
-    mod.Summary(clean, snap)
+    mod.Rows(clean, snap)
     mod.ItemIDs(clean)
     mod.TooltipLine(mod.IndexByItemID(clean)[2])
     mod.Validate(list)
@@ -239,8 +220,9 @@ describe("shared item IDs", function()
     local rows = Core.Rows(list, snapshot({ equipped = { [7] = 1 } }))
     assert.are.equal(Core.EQUIPPED, rows[1].status)
     assert.are.equal(Core.MISSING, rows[2].status)
-    assert.are.same({ total = 2, owned = 1, missing = 1, unknown = 0 },
-      Core.Summary(list, snapshot({ bags = { [7] = 1 } })))
+    rows = Core.Rows(list, snapshot({ bags = { [7] = 1 } }))
+    assert.are.equal(Core.BAGS, rows[1].status)
+    assert.are.equal(Core.MISSING, rows[2].status)
   end)
 
   it("uses equipped copies first, then bags, then bank", function()
@@ -252,15 +234,7 @@ describe("shared item IDs", function()
     assert.are.equal(Core.BAGS, rows[2].status)
   end)
 
-  it("lists only the uncovered entry as missing", function()
-    local missing = Core.Missing(list, snapshot({ equipped = { [7] = true } }))
-    assert.are.equal(1, #missing)
-    assert.are.equal("trinket2", missing[1].entry.slot)
-  end)
 
-  it("gives Status of a single entry from the whole snapshot", function()
-    assert.are.equal(Core.EQUIPPED, Core.Status(list[2], snapshot({ equipped = { [7] = 1 } })))
-  end)
 end)
 
 describe("Core.Rows with an unknown slot key", function()

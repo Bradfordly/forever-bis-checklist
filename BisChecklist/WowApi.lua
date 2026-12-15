@@ -9,6 +9,15 @@
 --   InCombatLockdown     exists in game; return values unverified
 --   issecretvalue        verified in game
 --   TooltipDataProcessor not listed; only its file (TooltipDataHandler.lua) is, so it is guarded
+--   C_Item.GetItemNameByID, GetItemQualityByID, IsItemDataCachedByID
+--                        exist in game; ForeverAPI's probe saw them return a string, a number and a boolean
+--                        for an item. What they return for an item not loaded yet is Blizzard's docs only.
+--   C_Item.RequestLoadItemDataByID  exists in game; what it does is Blizzard's docs only
+--   ITEM_DATA_LOAD_RESULT, GET_ITEM_INFO_RECEIVED  exist in game (RegisterEvent accepts them, and the probe saw
+--                        them fire with a number and a boolean). That the boolean is false for an ID the server
+--                        does not know is Blizzard's docs only.
+--   C_Timer.After        exists in game
+--   scriptErrors         CVar, 0 by default: Lua errors are hidden from the player, hence Api.Report
 
 local _, ns = ...
 ns = type(ns) == "table" and ns or {}
@@ -19,13 +28,90 @@ function Api.InCombat()
   return InCombatLockdown ~= nil and InCombatLockdown() and true or false
 end
 
+function Api.Print(msg)
+  print("|cff9482c9BiS Checklist|r: " .. msg)
+end
+
+-- Text from the game or from an error, made safe to print: "|" starts an escape sequence in chat and font strings.
+function Api.Escape(text)
+  return (tostring(text):gsub("|", "||"))
+end
+
+-- --- Errors -----------------------------------------------------------------------------------------------
+-- The game hides Lua errors unless the scriptErrors setting is on, and it is off by default. So every error the
+-- add-on catches is printed in chat as well as handed to the game's error handler (where BugSack and the like
+-- pick it up, with its stack).
+
+-- Adds the stack to an error, using the game's debugstack when it has one. Guarded, because a failure
+-- inside an xpcall message handler would replace the original error.
+local function withStack(err)
+  local ok, stack = pcall(function()
+    if debugstack then return debugstack(2) end
+    return debug and debug.traceback and debug.traceback("", 2)
+  end)
+  return tostring(err) .. "\n" .. (ok and type(stack) == "string" and stack or "")
+end
+
+-- Messages printed by automatic work (refreshes, tooltips), so one that fails on every bag update is printed once.
+-- Capped, so a stream of different messages cannot grow it for ever: past the cap, automatic errors go to the
+-- error handler only.
+local MAX_REPORTED = 20
+local reported, reportedCount = {}, 0
+
+-- Reports an error: in chat (only its first line, without the stack) and to the error handler. With once, a
+-- message already printed is not printed again.
+function Api.Report(what, err, once)
+  local text = tostring(err)
+  local msg = "error while " .. what .. ": " .. Api.Escape(text:match("^[^\n]*"))
+  local show = true
+  if once then
+    if reported[msg] or reportedCount >= MAX_REPORTED then
+      show = false
+    else
+      reported[msg] = true
+      reportedCount = reportedCount + 1
+      if reportedCount == MAX_REPORTED then msg = msg .. " (further errors go to the error handler only)" end
+    end
+  end
+  if show then pcall(Api.Print, msg) end
+  -- What failed goes with it (for a count, the item ID), since the stack alone does not say.
+  pcall(function()
+    local handler = geterrorhandler and geterrorhandler()
+    if handler then handler("BiS Checklist: error while " .. what .. ": " .. text) end
+  end)
+end
+
+local function run(what, once, fn, ...)
+  local args, n = { ... }, select("#", ...)
+  local ok, err = xpcall(function() return fn(unpack(args, 1, n)) end, withStack)
+  if ok then return true end
+  Api.Report(what, err, once)
+  return false
+end
+
+-- Runs fn(...) and returns true, or reports the error and returns false. For what the player asked for (a slash
+-- command): every failure is printed.
+function Api.Guard(what, fn, ...)
+  return run(what, false, fn, ...)
+end
+
+-- The same for automatic work (events, refreshes, tooltips): a message already printed is not printed again.
+function Api.GuardOnce(what, fn, ...)
+  return run(what, true, fn, ...)
+end
+
+-- --- Inventory --------------------------------------------------------------------------------------------
+
 -- Equipped inventory slots are numbered 1 to 19 (head to tabard; unverified in game). Every one is scanned
 -- for worn copies, so an item counts as worn whichever slot it is in.
 local FIRST_EQUIPPED_SLOT, LAST_EQUIPPED_SLOT = 1, 19
 
 -- Builds the snapshot Core reads: copies worn, and copies in bags and in the bank, with no overlap.
+-- An item whose count the game cannot give (GetItemCount raised an error for it) is left out of bags and bank
+-- and listed in snap.failed[id] with the error and its stack, so one bad ID does not stop the others from being
+-- counted.
 function Api.Snapshot(itemIDs)
-  local snap = { equipped = {}, bags = {}, bank = {} }
+  local snap = { equipped = {}, bags = {}, bank = {}, failed = {} }
   for invSlot = FIRST_EQUIPPED_SLOT, LAST_EQUIPPED_SLOT do
     local id = GetInventoryItemID("player", invSlot)
     if id then snap.equipped[id] = (snap.equipped[id] or 0) + 1 end
@@ -33,13 +119,21 @@ function Api.Snapshot(itemIDs)
   for _, id in ipairs(itemIDs) do
     -- Unverified in game: GetItemCount is assumed to include worn copies, as on modern clients,
     -- so they are taken off the bag count. Both counts include them, so the bank is the difference.
-    local carried = C_Item.GetItemCount(id, false) or 0
-    local withBank = C_Item.GetItemCount(id, true) or 0
-    snap.bags[id] = math.max(carried - (snap.equipped[id] or 0), 0)
-    snap.bank[id] = math.max(withBank - carried, 0)
+    local ok, err = xpcall(function()
+      local carried = C_Item.GetItemCount(id, false) or 0
+      local withBank = C_Item.GetItemCount(id, true) or 0
+      snap.bags[id] = math.max(carried - (snap.equipped[id] or 0), 0)
+      snap.bank[id] = math.max(withBank - carried, 0)
+    end, withStack)
+    if not ok then
+      snap.bags[id], snap.bank[id] = nil, nil
+      snap.failed[id] = err
+    end
   end
   return snap
 end
+
+-- --- Tooltips ---------------------------------------------------------------------------------------------
 
 -- Calls fn(tooltip, itemID) for each item tooltip shown out of combat.
 -- Returns false when the client has no TooltipDataProcessor, and the add-on runs without tooltip lines.
@@ -50,6 +144,8 @@ function Api.HookItemTooltips(fn)
   end
   local function onItem(tooltip, data)
     if Api.InCombat() then return end
+    -- A forbidden tooltip (one the game protects) must not be touched.
+    if type(tooltip) == "table" and tooltip.IsForbidden and tooltip:IsForbidden() then return end
     if issecretvalue and issecretvalue(data) then return end
     if type(data) ~= "table" then return end
     local id = data.id
@@ -57,33 +153,41 @@ function Api.HookItemTooltips(fn)
     if type(id) ~= "number" then return end
     fn(tooltip, id)
   end
-  -- Adds the stack to an error, using the game's debugstack when it has one. Guarded, because a failure
-  -- inside an xpcall message handler would replace the original error.
-  local function withStack(err)
-    local ok, stack = pcall(function()
-      if debugstack then return debugstack(2) end
-      return debug and debug.traceback and debug.traceback("", 2)
-    end)
-    return tostring(err) .. "\n" .. (ok and type(stack) == "string" and stack or "")
-  end
+  -- A failure here must never break the game's own tooltip: it is reported, once, and the tooltip carries on.
   TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
-    -- A failure here must never break the game's own tooltip: report it with its stack and carry on.
-    -- The report is guarded too. If there is no error handler, or it throws, the error is printed instead.
-    local ok, err = xpcall(function() return onItem(tooltip, data) end, withStack)
-    if ok then return end
-    local reported = pcall(function()
-      local handler = geterrorhandler and geterrorhandler()
-      if not handler then error("no error handler") end
-      handler(err)
-    end)
-    if not reported then pcall(Api.Print, "tooltip error: " .. err) end
+    Api.GuardOnce("showing an item tooltip", onItem, tooltip, data)
   end)
   return true
 end
 
-function Api.Print(msg)
-  print("|cff9482c9BiS Checklist|r: " .. msg)
+-- --- Item data --------------------------------------------------------------------------------------------
+-- An item the client has not loaded yet has no name: the add-on asks for it and redraws on ITEM_DATA_LOAD_RESULT.
+
+-- The client's name and quality for an item, or nil when it has not loaded the item yet.
+function Api.ItemName(id)
+  if not (C_Item and C_Item.GetItemNameByID) then return nil end
+  local name = C_Item.GetItemNameByID(id)
+  if type(name) ~= "string" or name == "" then return nil end
+  local quality = C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(id)
+  return name, type(quality) == "number" and quality or nil
+end
+
+-- Asks the client to load an item it has not loaded yet.
+function Api.RequestItem(id)
+  if not (C_Item and C_Item.RequestLoadItemDataByID) then return end
+  if C_Item.IsItemDataCachedByID and C_Item.IsItemDataCachedByID(id) then return end
+  C_Item.RequestLoadItemDataByID(id)
+end
+
+-- Runs fn after a short delay, or at once when the client has no C_Timer.
+function Api.After(seconds, fn)
+  if C_Timer and C_Timer.After then
+    C_Timer.After(seconds, fn)
+  else
+    fn()
+  end
 end
 
 ns.Api = Api
+if ns.loaded then ns.loaded["WowApi.lua"] = true end -- last: see Boot.lua
 return Api

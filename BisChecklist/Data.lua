@@ -34,7 +34,8 @@ local Data = {
       todo = "Source per MythicSim only; unconfirmed for Forever" },
     { slot = "hands", name = "Demonheart Gloves", itemID = 280888,
       source = "Tailoring, with a Mount Hyjal recipe",
-      todo = "Tier 1 token (Corrupted Gloves of the Harbinger, 279036): drop source unknown (2026-12-13)" },
+      todo = "Item ID 280888 unconfirmed: not on the Forever item database at outof.games (2026-12-14). "
+        .. "Tier 1 token (Corrupted Gloves of the Harbinger, 279036): drop source unknown (2026-12-13)" },
     { slot = "waist", name = "Belt of the Archmage", itemID = 18405,
       source = "Tailoring" },
     { slot = "legs", name = "Leggings of Overwhelming Power", itemID = 279495,
@@ -60,5 +61,8 @@ local Data = {
   },
 }
 
-if type(ns) == "table" then ns.Data = Data end
+if type(ns) == "table" then
+  ns.Data = Data
+  if ns.loaded then ns.loaded["Data.lua"] = true end -- last: see Boot.lua
+end
 return Data
