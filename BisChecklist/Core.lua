@@ -152,20 +152,25 @@ function Core.IndexByItemID(list)
   return index
 end
 
--- "Best in slot: Head", or with a source name "Best in slot (Wowhead): Head".
+-- "Best in slot (Wowhead): Head": the line an item's tooltip gets for one list.
 function Core.TooltipLine(indexed, sourceName)
+  if type(sourceName) ~= "string" or sourceName == "" then error("TooltipLine needs a source name", 2) end
   if not indexed then return nil end
   local labels = {}
   for i, key in ipairs(indexed.slots) do
     local slot = Core.GetSlot(key)
     labels[i] = slot and slot.label or tostring(key)
   end
-  local prefix = sourceName and ("Best in slot (" .. sourceName .. "): ") or "Best in slot: "
-  return prefix .. table.concat(labels, ", ")
+  return "Best in slot (" .. sourceName .. "): " .. table.concat(labels, ", ")
 end
 
 -- Slots that may share one item ID: a player can wear two copies of a ring or trinket.
 local PAIR = { finger1 = "finger", finger2 = "finger", trinket1 = "trinket", trinket2 = "trinket" }
+
+-- "|" starts an escape sequence in chat and in the window's text, so the data must not contain one.
+local function hasBar(v)
+  return type(v) == "string" and v:find("|", 1, true) ~= nil
+end
 
 -- Returns a list of problem strings; empty when the list is fine.
 function Core.Validate(list)
@@ -173,6 +178,11 @@ function Core.Validate(list)
   local firstSlotByID = {}
   local function add(i, msg) problems[#problems + 1] = "entry " .. i .. ": " .. msg end
   for i, entry in ipairs(list) do
+    if type(entry) == "table" then
+      for _, field in ipairs({ "name", "source", "todo" }) do
+        if hasBar(entry[field]) then add(i, field .. " contains \"|\"") end
+      end
+    end
     if type(entry) ~= "table" then
       add(i, "not a table")
     elseif not Core.GetSlot(entry.slot) then
@@ -259,6 +269,9 @@ function Core.ValidateSources(sources)
         where = "source " .. source.key
       end
       if not nonEmpty(source.name) then add(where, "no name") end
+      for _, field in ipairs({ "name", "page", "note" }) do
+        if hasBar(source[field]) then add(where, field .. " contains \"|\"") end
+      end
       if not nonEmpty(source.page) then add(where, "no page name") end
       if source.url == nil then
         -- Only a list whose page could not be recorded goes without one, and its note must say why.

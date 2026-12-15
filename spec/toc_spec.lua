@@ -18,6 +18,14 @@ describe("BisChecklist.toc", function()
     assert.is_true(found)
   end)
 
+  it("saves the settings in BisChecklistDB", function()
+    local found = false
+    for line in io.lines(DIR .. "BisChecklist.toc") do
+      if line:gsub("\r$", ""):match("^## SavedVariables: BisChecklistDB%s*$") then found = true end
+    end
+    assert.is_true(found)
+  end)
+
   it("lists files that exist, in load order", function()
     local files = tocFiles()
     -- Boot first (it checks the others loaded), then Core, data, the adapters, and the UI that uses all three.

@@ -16,7 +16,7 @@
 local _, ns = ...
 
 local Data = {
-  name = "Affliction Warlock (raid)",
+  name = "Affliction Warlock", -- the window's title adds the selected list's source and page
   sources = {
     {
       key = "wowhead",
@@ -116,7 +116,7 @@ local Data = {
       name = "Mobalytics",
       page = "Affliction raid list (preview)",
       retrieved = "2026-12-13",
-      note = "The add-on's first list, copied from the build plan; the Mobalytics page address was not recorded",
+      note = "The add-on's first list, kept with its TODOs; the Mobalytics page address was not recorded",
       list = {
         { slot = "head", name = "Shawl of the Seventh Vision", itemID = 279484,
           source = "Ancient of Decay, Hyjal Summit" },

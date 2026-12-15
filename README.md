@@ -14,7 +14,7 @@ while you play.
 | --- | --- | --- | --- |
 | Wowhead | [Affliction Warlock DPS BiS Gear (WoW: Forever)](https://www.wowhead.com/forever/guide/classes/warlock/affliction/bis-gear) | Raid BiS (page updated 2026-12-14) | 2026-12-14 |
 | Icy Veins | [Affliction Warlock DPS Gear and Best in Slot (WoW: Forever)](https://www.icy-veins.com/wow-forever/affliction-warlock-ranged-dps-pve-gear-best-in-slot) | Complete Pre-Raid BiS: the page has no raid list yet (page updated 2026-12-12) | 2026-12-14 |
-| Mobalytics | Mobalytics' Affliction raid list (preview), as copied into the build plan; its address was not recorded | The add-on's first list, with its TODOs | 2026-12-13 |
+| Mobalytics | Mobalytics' Affliction raid list (preview); its address was not recorded | The add-on's first list, with its TODOs | 2026-12-13 |
 
 Both sites have a WoW: Forever page, so no Classic Era page was needed. Only slot, item and source facts are copied.
 Every item ID was checked against the Forever item database (`db.icy-veins.com/wow-forever/items/<id>`) on
@@ -105,9 +105,10 @@ load on Classic Era clients.
 - Both take a list: `/bis missing icyveins`, `/bis check wowhead`. A list's name or the start of it works too
   (`/bis missing icy`). This does not change the selected tab.
 - `/bis minimap` hides or shows the minimap button (`/bis minimap hide`, `/bis minimap show`).
+- Anything else after `/bis` prints the list of commands and lists.
 
-The window has a tab per list along the top; hover over a tab to see its page, address and date. The selected tab
-is saved. Each row is one block: the slot and the item on the first line with its status at the right, then where
+The window has a tab per list along the top; hover over a tab to see its page, address and date. The title and
+the line under the summary name the selected list's site and page. The selected tab is saved. Each row is one block: the slot and the item on the first line with its status at the right, then where
 the item comes from and any TODO, wrapped to the window's width, and a faint line before the next slot. Drag the
 bottom right corner to resize the window (its size is saved), and scroll the list with the mouse wheel or the scroll
 bar.
@@ -116,13 +117,16 @@ Hover over a row for the game's own tooltip for the item, with the list's source
 Shift-click a row to put the item's link in the chat line you are typing; ctrl-click it to see it in the dressing
 room.
 
-The minimap button's tooltip says how many items of the selected list you own. Drag the button to move it round the
+The minimap button's tooltip says how many items of the selected list you own, and how many it can't check when
+the game could not give their counts. Drag the button to move it round the
 minimap; where you leave it is saved.
 
 Statuses: **Equipped**, **In bags**, **In bank**, **Missing**, and **Unknown item** for list entries whose item ID
 isn't known yet. Bag and bank counts come from the game's item count (`C_Item.GetItemCount`). An item listed for
 two slots, such as one trinket for both trinket slots, needs two copies. A worn item counts as Equipped whichever
-slot it is in, so a one-handed item listed under main hand but worn only in the off hand shows as Equipped.
+slot it is in, so a one-handed item listed under main hand but worn only in the off hand shows as Equipped. An item
+with a random suffix ("of Shadow Wrath") is listed under its base name, and a copy with any suffix counts as owned:
+the add-on goes by item ID, which the suffix does not change, so check the suffix yourself.
 
 Items in the window show as their link, in the item's quality colour, once the game has loaded them; until then the
 row shows the list's own name. If the game's name differs from the list's, the list's follows in grey. The window,
@@ -157,8 +161,11 @@ replaces that. Nothing added since has been checked in game. These assumptions i
 - The item link comes from `C_Item.GetItemInfo` (or the older `GetItemInfo`), whose second value is the link. The
   client's `C_Item.GetItemLink` takes an item location (a bag or equipment slot), not an item ID, so it is not used.
 - `GameTooltip:SetItemByID` (with `SetHyperlink` as a fallback), `ChatEdit_InsertLink`, `DressUpItemLink`,
-  `IsShiftKeyDown`, `IsControlKeyDown` and `GetCursorPosition` behave as on modern clients. Each is guarded: without
-  one, the add-on says so or shows its own tooltip instead.
+  `IsShiftKeyDown`, `IsControlKeyDown` and `GetCursorPosition` behave as on modern clients. Each is checked or
+  guarded. Without `SetItemByID` and `SetHyperlink` a row shows the add-on's own tooltip; without
+  `ChatEdit_InsertLink` or `DressUpItemLink`, shift- or ctrl-click says the client can't do it. Without
+  `IsShiftKeyDown` and `IsControlKeyDown` every click counts as a plain click, which does nothing, and nothing is
+  said. Without `GetCursorPosition`, dragging the minimap button reports an error once and the button stays put.
 - The window layout: `BasicFrameTemplateWithInset` (a plain frame instead if creating it fails or the frame comes
   back without the template's `CloseButton`), `UIPanelScrollFrameTemplate` (a plain scroll frame moved by the mouse
   wheel instead), `UIPanelButtonTemplate` for the tabs (plain buttons instead), `SetResizeBounds` (or the older
@@ -216,4 +223,6 @@ Dependabot proposes updates to the actions; `.github/dependabot.yml` says how to
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The licence covers the add-on's code and documentation. The best-in-slot rankings
+in `Data.lua` are facts copied from the sites named above (slot, item, item ID and where it comes from); they are
+those sites' work, and the MIT licence grants nothing over their pages.

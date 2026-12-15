@@ -1,6 +1,7 @@
 -- The /bis window, its tabs (one per BiS source), the minimap button and the tooltip lines. Out of combat only:
--- /bis will not open in combat, the window closes the moment combat starts (PLAYER_REGEN_DISABLED), and nothing
--- refreshes or adds tooltip lines in combat.
+-- /bis and the minimap button will not open the window in combat, the window closes the moment combat starts
+-- (PLAYER_REGEN_DISABLED), and nothing refreshes in combat. In combat, item tooltips get no lines and the row and
+-- tab tooltips do not show; the minimap button's tooltip only says it works out of combat.
 --
 -- Every row shows its slot and the list's name for the item as soon as the window is built, before anything
 -- asks the game for data, so a failure later on can never leave the window empty. Errors are caught and printed
@@ -20,8 +21,9 @@ local LEFT = 12 -- left margin of the tabs, the summary and the list
 local RIGHT = 34 -- right margin of the list: room for the scroll bar
 local TABS_TOP, TAB_HEIGHT, TAB_GAP = -28, 22, 4
 local HEADER_TOP = -56 -- the summary line
-local INFO_TOP = -72 -- which page the list is from
-local LIST_TOP, LIST_BOTTOM = -90, 26 -- the scrolling list; the bottom leaves room for the resize grip
+local INFO_TOP, INFO_LINES = -72, 2 -- which page the list is from: up to two lines
+local LIST_TOP, LIST_BOTTOM = -104, 26 -- the scrolling list, under the page line; the bottom leaves room for the
+-- resize grip
 -- Row layout, from the row's top left. A row is one block: the slot label level with the item name, the source and
 -- the TODO under the name, then a divider and a gap before the next slot.
 local SLOT_X, NAME_X = 4, 92
@@ -231,16 +233,17 @@ local function sourceInfo(source)
   return text
 end
 
--- The game's name, quality and link for an item, or nil: not loaded yet, turned down (not asked for), or the call
--- failed, when a fourth value, true, says so. A failure is reported and guarded per item, so it cannot stop the
--- items after it.
+-- The game's name, quality and link for an item, or nil: not loaded yet, turned down (not asked for), or reading
+-- the name failed, when a fourth value, true, says so. Reading the link is guarded on its own: when only that
+-- fails, the name and quality still come back, without a link. A failure is reported and guarded per item, so it
+-- cannot stop the items after it.
 local function gameItem(id)
   if notInGame[id] then return nil end
   local name, quality, link
-  local ok = guard("reading the name of item " .. id, function()
-    name, quality = Api.ItemName(id)
-    if name then link = Api.ItemLink(id) end
-  end)
+  local ok = guard("reading the name of item " .. id, function() name, quality = Api.ItemName(id) end)
+  if ok and name then
+    guard("reading the link of item " .. id, function() link = Api.ItemLink(id) end)
+  end
   return name, quality, link, not ok
 end
 
@@ -263,7 +266,7 @@ end
 
 -- --- The window -------------------------------------------------------------------------------------------
 
-local frame, header, info, scroll, content, tabs -- set once the window is fully built
+local frame, title, header, info, scroll, content, tabs -- set once the window is fully built
 local rows = {} -- row frames, built as a list needs them; more than the list's length are hidden
 -- What a failed build made, so the next try carries on with it instead of making a second window.
 local partial = { parts = {} }
@@ -275,9 +278,12 @@ local function showRowTooltip(self)
   local id = e.itemID
   local item = false
   if type(id) == "number" and not notInGame[id] then
-    local _, _, link = gameItem(id)
-    guard("showing an item tooltip", function() item = Api.SetTooltipItem(GameTooltip, id, link) end)
-    item = item and true or false
+    -- The game's own tooltip only for an item it has loaded: for one it has not, it would show an empty tooltip.
+    local name, _, link = gameItem(id)
+    if name then
+      guard("showing an item tooltip", function() item = Api.SetTooltipItem(GameTooltip, id, link) end)
+      item = item and true or false
+    end
   end
   if item then
     GameTooltip:AddLine(" ")
@@ -308,11 +314,21 @@ local function clickRow(self)
   if not e or Api.InCombat() or type(e.itemID) ~= "number" then return end
   local key = Api.Modifier()
   if not key then return end
+  if notInGame[e.itemID] then
+    Api.Print(("%s: item ID %d is not in the game, so it has no link."):format(e.name, e.itemID))
+    return
+  end
   local _, _, link = gameItem(e.itemID)
   if not link then
     Api.Print(e.name .. ": the game has not loaded this item, so there is no link yet.")
   elseif key == "shift" then
-    if not Api.InsertChatLink(link) then Api.Print("open a chat line first (Enter), then shift-click the item.") end
+    local inserted, why = Api.InsertChatLink(link)
+    if inserted then return end
+    if why == Api.NO_API then
+      Api.Print("this client can't put links in chat.")
+    else
+      Api.Print("open a chat line first (Enter), then shift-click the item.")
+    end
   elseif not Api.DressUp(link) then
     Api.Print("this client has no dressing room.")
   end
@@ -380,7 +396,7 @@ local function buildRow(parent, parts)
     pcall(r.RegisterForClicks, r, "LeftButtonUp")
     r:SetScript("OnEnter", function(self) Api.GuardOnce("showing a row tooltip", showRowTooltip, self) end)
     r:SetScript("OnLeave", function() Api.GuardOnce("hiding a row tooltip", hideTooltip) end)
-    r:SetScript("OnClick", function(self) Api.GuardOnce("clicking a row", clickRow, self) end)
+    r:SetScript("OnClick", function(self) Api.Guard("clicking a row", clickRow, self) end)
     r:RegisterForDrag("LeftButton")
     r:SetScript("OnDragStart", startMoving)
     r:SetScript("OnDragStop", stopMoving)
@@ -484,6 +500,15 @@ local function layoutRows(count)
   for i = count + 1, #rows do rows[i]:Hide() end
   content:SetWidth(width)
   content:SetHeight(math.max(total, 1))
+  -- A shorter list (another tab, or a wider window) must not leave the list scrolled past its end. The client's
+  -- scroll bar keeps itself in range; the plain scroll frame does not.
+  pcall(function()
+    if scroll.UpdateScrollChildRect then scroll:UpdateScrollChildRect() end
+    local range, y = scroll:GetVerticalScrollRange(), scroll:GetVerticalScroll()
+    if type(range) == "number" and type(y) == "number" and y > range then
+      scroll:SetVerticalScroll(math.max(range, 0))
+    end
+  end)
 end
 
 -- Fills in what needs no game data: the slot, the list's name, the source and the TODO.
@@ -508,14 +533,23 @@ local function ensureRows(parent, count)
   end
 end
 
+-- "Best in slot: Affliction Warlock (Wowhead: Raid BiS)": the list on the selected tab.
+local function titleText(source)
+  return ("Best in slot: %s (%s: %s)"):format(Data.name, source.name, source.page)
+end
+
+local shownCount = 0 -- rows the selected list fills
+
 -- Fills every row of the selected list with what needs no game data, and lays them out.
 local function fillList()
   local source = currentSource()
   local plain = Core.Rows(source.list, nil)
   ensureRows(content, #plain)
   for i, row in ipairs(plain) do fillStatic(rows[i], row) end
-  layoutRows(#plain)
+  shownCount = #plain
+  title:SetText(titleText(source))
   info:SetText(sourceInfo(source))
+  layoutRows(#plain)
   return plain
 end
 
@@ -577,7 +611,7 @@ local function buildTabs(f, p)
       if not (okWidth and type(textWidth) == "number" and textWidth > 0) then textWidth = 7 * #source.name end
       b.tabWidth = math.max(70, math.floor(textWidth) + 24)
       b:SetSize(b.tabWidth, TAB_HEIGHT)
-      b:SetScript("OnClick", function(self) Api.GuardOnce("switching lists", selectSource, self.source.key) end)
+      b:SetScript("OnClick", function(self) Api.Guard("switching lists", selectSource, self.source.key) end)
       b:SetScript("OnEnter", function(self) Api.GuardOnce("showing a tab tooltip", showTabTooltip, self) end)
       b:SetScript("OnLeave", function() Api.GuardOnce("hiding a tab tooltip", hideTooltip) end)
       p.tabs[i] = b
@@ -695,10 +729,9 @@ local function buildFrame()
     p.placed = true
   end
   if not p.title then
-    local title = newText(f, "GameFontHighlight")
-    title:SetPoint("TOP", 0, -5)
-    title:SetText("Best in slot: " .. Data.name)
-    p.title = title
+    local t = newText(f, "GameFontHighlight")
+    t:SetPoint("TOP", 0, -5)
+    p.title = t
   end
   buildTabs(f, p)
   if not p.header then
@@ -708,10 +741,13 @@ local function buildFrame()
   end
   if not p.info then
     local i = newText(f, "GameFontDisableSmall")
+    -- Both anchors on the top edge, so the text is as wide as the window but not stretched down over the list.
     i:SetPoint("TOPLEFT", f, "TOPLEFT", LEFT + 2, INFO_TOP)
-    i:SetPoint("RIGHT", f, "RIGHT", -RIGHT, 0)
+    i:SetPoint("TOPRIGHT", f, "TOPRIGHT", -RIGHT, INFO_TOP)
     i:SetJustifyH("LEFT")
-    i:SetWordWrap(false)
+    i:SetJustifyV("TOP")
+    i:SetWordWrap(true)
+    pcall(i.SetMaxLines, i, INFO_LINES) -- the list starts below two lines
     p.info = i
   end
   if not p.scroll then p.scroll = newScroll(f) end
@@ -726,7 +762,7 @@ local function buildFrame()
     p.grip = true
   end
 
-  frame, header, info, scroll, content, tabs = f, p.header, p.info, p.scroll, p.content, p.tabs
+  frame, title, header, info, scroll, content, tabs = f, p.title, p.header, p.info, p.scroll, p.content, p.tabs
   fillList()
   updateTabs()
 
@@ -749,14 +785,17 @@ local function buildFrame()
     f:SetScript("OnHide", function(self)
       guard("closing the window", function()
         self:UnregisterAllEvents()
-        -- A window closed mid-drag (Escape, or combat) must not stay stuck to the cursor.
+        -- A window closed mid-drag or mid-resize (Escape, or combat) must not stay stuck to the cursor, and keeps
+        -- the size it had reached.
         self:StopMovingOrSizing()
+        saveSize(self)
       end)
     end)
-    -- Resizing reflows the rows: the source and TODO lines wrap to the new width.
+    -- Resizing reflows the rows: the source and TODO lines wrap to the new width. Only the layout changes: the
+    -- names, links and statuses stay as the last refresh left them.
     f:SetScript("OnSizeChanged", function()
       Api.GuardOnce("resizing the window", function()
-        if frame and frame:IsShown() and not Api.InCombat() then fillList() end
+        if partial.done and frame:IsShown() and not Api.InCombat() then layoutRows(shownCount) end
       end)
     end)
     p.scripted = true
@@ -820,7 +859,13 @@ local function showButtonTooltip(self)
   else
     local source = currentSource()
     local shown = currentRows(source, readSnapshot(source))
-    GameTooltip:AddLine(("Owned %d of %d (%s)"):format(ownedCount(shown), #shown, source.name), 1, 0.82, 0)
+    local text = ("Owned %d of %d (%s)"):format(ownedCount(shown), #shown, source.name)
+    local unchecked = 0
+    for _, row in ipairs(shown) do
+      if row.status == UNCHECKED then unchecked = unchecked + 1 end
+    end
+    if unchecked > 0 then text = text .. (", can't check %d"):format(unchecked) end
+    GameTooltip:AddLine(text, 1, 0.82, 0)
     GameTooltip:AddLine("Click: open or close the list", 0.8, 0.8, 0.8)
     GameTooltip:AddLine("Drag: move this button", 0.8, 0.8, 0.8)
   end
@@ -836,10 +881,11 @@ local function clickButton()
 end
 
 -- A round button on the minimap's edge, like the game's own. Nothing to do on a client without a minimap.
+local buttonFrame -- made once; it is the minimap button only once its setup has finished
 local function buildMinimapButton()
   if minimapButton or not Minimap then return end
-  local b = CreateFrame("Button", BUTTON_NAME, Minimap)
-  minimapButton = b
+  buttonFrame = buttonFrame or CreateFrame("Button", BUTTON_NAME, Minimap)
+  local b = buttonFrame
   b:SetSize(31, 31)
   b:SetFrameStrata("MEDIUM")
   pcall(b.SetFrameLevel, b, 8)
@@ -857,7 +903,7 @@ local function buildMinimapButton()
     border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
     b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
   end)
-  b:SetScript("OnClick", function() Api.GuardOnce("opening the window", clickButton) end)
+  b:SetScript("OnClick", function() Api.Guard("opening the window", clickButton) end)
   b:SetScript("OnEnter", function(self)
     Api.GuardOnce("showing the minimap button tooltip", showButtonTooltip, self)
   end)
@@ -867,6 +913,9 @@ local function buildMinimapButton()
     self:SetScript("OnUpdate", function() Api.GuardOnce("moving the minimap button", followCursor) end)
   end)
   b:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+  -- Hidden mid-drag (/bis minimap hide): it stops following the cursor.
+  b:SetScript("OnHide", function(self) self:SetScript("OnUpdate", nil) end)
+  minimapButton = b
   placeButton()
 end
 
@@ -962,6 +1011,9 @@ local function minimapCommand(arg)
   end
 end
 
+local USAGE = "commands: /bis (open or close the window), /bis missing [list], /bis check [list], "
+  .. "/bis minimap [show||hide]. Lists: " .. Core.SourceKeys(sources) .. "."
+
 SLASH_BISCHECKLIST1 = "/bis"
 SLASH_BISCHECKLIST2 = "/bischecklist"
 SlashCmdList.BISCHECKLIST = function(msg)
@@ -972,17 +1024,22 @@ SlashCmdList.BISCHECKLIST = function(msg)
   msg = (msg or ""):lower():match("^%s*(.-)%s*$")
   local command, arg = msg:match("^(%S*)%s*(.-)$")
   typing = true
-  if command == "missing" or command == "check" then
-    local source = sourceFrom(arg)
-    if source and command == "missing" then
-      Api.Guard("listing missing items", printMissing, source)
-    elseif source then
-      Api.Guard("checking item IDs", printCheck, source)
-    end
+  if command == "missing" then
+    Api.Guard("listing missing items", function()
+      local source = sourceFrom(arg)
+      if source then printMissing(source) end
+    end)
+  elseif command == "check" then
+    Api.Guard("checking item IDs", function()
+      local source = sourceFrom(arg)
+      if source then printCheck(source) end
+    end)
   elseif command == "minimap" then
     Api.Guard("showing or hiding the minimap button", minimapCommand, arg)
-  else
+  elseif msg == "" then
     Api.Guard("opening the window", toggleWindow)
+  else
+    Api.Print(USAGE)
   end
   typing = false
 end

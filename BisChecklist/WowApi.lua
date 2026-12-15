@@ -170,8 +170,10 @@ end
 function Api.ItemName(id)
   if not (C_Item and C_Item.GetItemNameByID) then return nil end
   local name = C_Item.GetItemNameByID(id)
+  if issecretvalue and issecretvalue(name) then return nil end
   if type(name) ~= "string" or name == "" then return nil end
   local quality = C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(id)
+  if issecretvalue and issecretvalue(quality) then quality = nil end
   return name, type(quality) == "number" and quality or nil
 end
 
@@ -201,9 +203,13 @@ function Api.SetTooltipItem(tooltip, id, link)
   return false
 end
 
--- Puts a link in the chat line being typed. Returns false when there is no chat line open, or no way to add it.
+-- What InsertChatLink returns second when the client has no way to put a link in chat.
+Api.NO_API = "no api"
+
+-- Puts a link in the chat line being typed. Returns true, or false and Api.NO_API when the client has no
+-- ChatEdit_InsertLink, or false alone when there is no chat line open to take it.
 function Api.InsertChatLink(link)
-  if not ChatEdit_InsertLink then return false end
+  if not ChatEdit_InsertLink then return false, Api.NO_API end
   return ChatEdit_InsertLink(link) and true or false
 end
 

@@ -479,6 +479,23 @@ describe("WowApi", function()
       assert.is_nil(Api.ItemLink(5))
     end)
 
+    it("gives no name or quality that is a secret value", function()
+      local Api = loadApi()
+      _G.C_Item = { GetItemNameByID = function() return "Test" end, GetItemQualityByID = function() return 4 end }
+      assert.are.same({ "Test", 4 }, { Api.ItemName(5) })
+      _G.issecretvalue = function(v) return v == "Test" end
+      assert.is_nil(Api.ItemName(5))
+      _G.issecretvalue = function(v) return v == 4 end
+      assert.are.same({ "Test" }, { Api.ItemName(5) })
+    end)
+
+    it("says why a link did not go into chat", function()
+      local Api = loadApi()
+      assert.are.same({ false, Api.NO_API }, { Api.InsertChatLink(LINK) })
+      _G.ChatEdit_InsertLink = function() return false end
+      assert.are.same({ false }, { Api.InsertChatLink(LINK) })
+    end)
+
     it("fills a tooltip by ID, or by link, or says it can't", function()
       local Api = loadApi()
       local got = {}

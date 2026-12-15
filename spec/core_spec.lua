@@ -138,8 +138,8 @@ describe("Core.IndexByItemID and Core.TooltipLine", function()
 
   it("builds a tooltip line naming the slot", function()
     local index = Core.IndexByItemID(sampleList())
-    assert.are.equal("Best in slot: Head", Core.TooltipLine(index[101]))
-    assert.are.equal("Best in slot: Ring 1", Core.TooltipLine(index[201]))
+    assert.are.equal("Best in slot (Src): Head", Core.TooltipLine(index[101], "Src"))
+    assert.are.equal("Best in slot (Src): Ring 1", Core.TooltipLine(index[201], "Src"))
   end)
 
   it("names every slot when one item fills two", function()
@@ -148,11 +148,17 @@ describe("Core.IndexByItemID and Core.TooltipLine", function()
       { slot = "trinket2", name = "T", itemID = 5, source = "x" },
     }
     local index = Core.IndexByItemID(list)
-    assert.are.equal("Best in slot: Trinket 1, Trinket 2", Core.TooltipLine(index[5]))
+    assert.are.equal("Best in slot (Src): Trinket 1, Trinket 2", Core.TooltipLine(index[5], "Src"))
   end)
 
   it("returns nil for no entry", function()
-    assert.is_nil(Core.TooltipLine(nil))
+    assert.is_nil(Core.TooltipLine(nil, "Src"))
+  end)
+
+  it("needs a source name", function()
+    local index = Core.IndexByItemID(sampleList())
+    assert.has_error(function() Core.TooltipLine(index[101]) end)
+    assert.has_error(function() Core.TooltipLine(index[101], "") end)
   end)
 end)
 
@@ -188,7 +194,7 @@ describe("Core has no WoW globals", function()
   it("loads in a bare environment", function()
     local chunk = assert(loadfile("BisChecklist/Core.lua"))
     local env = { pairs = pairs, ipairs = ipairs, type = type, table = table,
-                  string = string, tostring = tostring, setmetatable = setmetatable }
+                  string = string, tostring = tostring, setmetatable = setmetatable, error = error }
     setmetatable(env, { __index = function(_, k) error("Core read global " .. tostring(k), 2) end })
     if setfenv then setfenv(chunk, env) else chunk = assert(load(string.dump(chunk), "Core", "b", env)) end
     local mod = chunk()
@@ -205,7 +211,7 @@ describe("Core has no WoW globals", function()
     mod.Rows(clean, nil)
     mod.Rows(clean, snap)
     mod.ItemIDs(clean)
-    mod.TooltipLine(mod.IndexByItemID(clean)[2])
+    mod.TooltipLine(mod.IndexByItemID(clean)[2], "Src")
     mod.Validate(list)
   end)
 end)
@@ -364,6 +370,21 @@ describe("Core.ValidateSources", function()
     assert.matches("source icyveins: no page name", problems)
     assert.matches("source icyveins: url must be an https:// address", problems)
     assert.matches("source icyveins: retrieved must be a date, YYYY%-MM%-DD", problems)
+  end)
+
+  it("rejects \"|\" in a list's names, sources and TODOs, and in a source's name, page and note", function()
+    local s = sampleSources()
+    s[1].list[1].name = "Hood|r"
+    s[1].list[2].todo = "a|cffff0000b"
+    s[1].list[3].source = "Boss||B"
+    s[2].page = "Pre|Raid"
+    s[2].note = "x|y"
+    local problems = table.concat(Core.ValidateSources(s), "\n")
+    assert.matches("source wowhead: entry 1: name contains \"|\"", problems, 1, true)
+    assert.matches("source wowhead: entry 2: todo contains \"|\"", problems, 1, true)
+    assert.matches("source wowhead: entry 3: source contains \"|\"", problems, 1, true)
+    assert.matches("source icyveins: page contains \"|\"", problems, 1, true)
+    assert.matches("source icyveins: note contains \"|\"", problems, 1, true)
   end)
 
   it("reports duplicate keys", function()
