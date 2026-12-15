@@ -18,8 +18,9 @@ while you play.
 
 Both sites have a WoW: Forever page, so no Classic Era page was needed. Only slot, item and source facts are copied.
 Every item ID was checked against the Forever item database (`db.icy-veins.com/wow-forever/items/<id>`) on
-2026-12-14. Entries still marked `todo` have an unknown item ID or an unconfirmed source; the Mobalytics tab keeps
-the first list's TODOs as they were.
+2026-12-14. Entries still marked `todo` have an unknown item ID or an unconfirmed source. The Mobalytics tab keeps
+the first list's TODOs, except that the item IDs of King's Covenant (278495) and Warden's Signet of Brilliance
+(275982) were filled in from Wowhead, and Demonheart Gloves' 280888 was confirmed there.
 
 ## Install
 

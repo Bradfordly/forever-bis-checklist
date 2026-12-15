@@ -112,6 +112,9 @@ local Data = {
       --   Method, Phase 1 raid loot and Tier 1 sets pages (method.gg/wow-forever/...)
       --   Conquest Capped, Hyjal Summit loot and tier tokens guides (conquestcapped.com/guides/wow-forever/...)
       --   MythicSim, Affliction Warlock BiS (mythicsim.com/wow-forever/bis/affliction-warlock)
+      -- On 2026-12-14 the IDs of King's Covenant (278495) and Warden's Signet of Brilliance (275982) were filled in
+      -- from Wowhead's page (the Wowhead tab), and Demonheart Gloves' 280888 confirmed there; all three were checked
+      -- against the Forever item database (db.icy-veins.com/wow-forever/items/<id>). Their sources are Wowhead's too.
       key = "mobalytics",
       name = "Mobalytics",
       page = "Affliction raid list (preview)",
@@ -120,9 +123,9 @@ local Data = {
       list = {
         { slot = "head", name = "Shawl of the Seventh Vision", itemID = 279484,
           source = "Ancient of Decay, Hyjal Summit" },
-        { slot = "neck", name = "King's Covenant", itemID = nil,
-          source = nil,
-          todo = "Item ID and source unknown: not on Method, Conquest Capped or MythicSim (2026-12-13)" },
+        { slot = "neck", name = "King's Covenant", itemID = 278495,
+          source = "Raid drop",
+          todo = "Boss unknown: Wowhead says where it drops isn't known yet (2026-12-14)" },
         { slot = "shoulder", name = "Demonheart Spaulders", itemID = 280882,
           source = "Tier 1: Corrupted Pauldrons of the Harbinger (token 279030) from Kathris the Haunted, "
             .. "Hyjal Summit, turned in through \"The Weight of the World\" (Stratholme). Or Tailoring, "
@@ -136,8 +139,7 @@ local Data = {
           todo = "Source per MythicSim only; unconfirmed for Forever" },
         { slot = "hands", name = "Demonheart Gloves", itemID = 280888,
           source = "Tailoring, with a Mount Hyjal recipe",
-          todo = "Item ID 280888 unconfirmed: not on the Forever item database at outof.games (2026-12-14). "
-            .. "Tier 1 token (Corrupted Gloves of the Harbinger, 279036): drop source unknown (2026-12-13)" },
+          todo = "Tier 1 token (Corrupted Gloves of the Harbinger, 279036): drop source unknown (2026-12-13)" },
         { slot = "waist", name = "Belt of the Archmage", itemID = 18405,
           source = "Tailoring" },
         { slot = "legs", name = "Leggings of Overwhelming Power", itemID = 279495,
@@ -146,10 +148,9 @@ local Data = {
           source = "Kathris the Haunted, Hyjal Summit" },
         { slot = "finger1", name = "Band of the Bound Wyrm", itemID = 278395,
           source = "Nythus the Dreambound, Hyjal Summit",
-          todo = "Source per MythicSim and Method; the build plan had none" },
-        { slot = "finger2", name = "Warden's Signet of Brilliance", itemID = nil,
-          source = nil,
-          todo = "Item ID and source unknown: not on Method, Conquest Capped or MythicSim (2026-12-13)" },
+          todo = "Source per MythicSim and Method; the Mobalytics list gave none" },
+        { slot = "finger2", name = "Warden's Signet of Brilliance", itemID = 275982,
+          source = "The Watchers, Exalted" },
         { slot = "trinket1", name = "Royal Seal of Eldre'Thalas", itemID = 18467,
           source = "Quest \"Harnessing Shadows\" (Dire Maul), Warlock version" },
         { slot = "trinket2", name = "Weakness Analyzer", itemID = nil,
