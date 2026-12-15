@@ -1821,13 +1821,23 @@ describe("UI", function()
       end
 
       it("does not offer it in a neck, ring or trinket row's tooltip", function()
-        local t = loadAddon({ sources = trinketSources() })
+        local sources = fixtureSources()
+        local slots = { "neck", "finger1", "finger2", "trinket1", "trinket2" }
+        sources[1].list = { { slot = "head", name = "Fixture Hood", itemID = 101, source = "Fixture Boss" } }
+        for i, slot in ipairs(slots) do
+          sources[1].list[#sources[1].list + 1] =
+            { slot = slot, name = "Fixture " .. slot, itemID = 400 + i, source = "Boss" }
+        end
+        local t = loadAddon({ sources = sources })
         bis("")
-        local trinket = t.row("Fixture Trinket")
-        trinket.scripts.OnEnter(trinket)
-        local lines = table.concat(_G.GameTooltip.lines, "\n")
-        assert.matches("Shift-click: link in chat.", lines, 1, true)
-        assert.is_nil(lines:find("Ctrl-click", 1, true))
+        for _, slot in ipairs(slots) do
+          _G.GameTooltip.lines = {}
+          local row = t.row("Fixture " .. slot)
+          row.scripts.OnEnter(row)
+          local lines = table.concat(_G.GameTooltip.lines, "\n")
+          assert.matches("Shift-click: link in chat.", lines, 1, true)
+          assert.is_nil(lines:find("Ctrl-click", 1, true), slot .. " offers the dressing room")
+        end
         _G.GameTooltip.lines = {}
         local hood = t.row("Fixture Hood")
         hood.scripts.OnEnter(hood)

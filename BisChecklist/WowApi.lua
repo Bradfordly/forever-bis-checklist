@@ -25,8 +25,9 @@
 --                        stays as a fallback for other clients only
 --   DressUpItemLink      exists in game (ForeverAPI, undocumented); that it returns false for an item it can't
 --                        show (a neck, a ring, a trinket) is Blizzard's code only
---   GameTooltip:SetItemByID / SetHyperlink, IsShiftKeyDown, IsControlKeyDown, GetCursorPosition
---                        unverified in game: Blizzard's docs and modern clients only. Each is checked or guarded
+--   IsShiftKeyDown, IsControlKeyDown, GetCursorPosition  verified in game by ForeverAPI's probe
+--   GameTooltip:SetItemByID / SetHyperlink  unverified in game: Blizzard's docs and modern clients only. Each is
+--                        checked or guarded
 --   (ForeverAPI: github.com/zmarotrix/ForeverAPI, MIT, docs/api.json, read 2026-12-14)
 --   scriptErrors         CVar, 0 by default: Lua errors are hidden from the player, hence Api.Report
 

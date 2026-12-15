@@ -148,9 +148,9 @@ Settings (selected tab, minimap button position and visibility, window size) are
 The game hides Lua errors unless the `scriptErrors` setting is on. So errors in the add-on's own work (opening,
 filling and updating the window, the row and item tooltips, clicks, the minimap button and the slash commands) are
 also printed in chat as "BiS Checklist: error while ...": every time for a command you typed or a click on a row,
-once a session for automatic updates. A click on a tab or the minimap button prints its own failure every time,
-and the automatic work under it (filling in the list) once a session, so a broken lookup can't fill the chat. A
-failing icon lookup prints each different error once a session, not once per item. If a file of the add-on fails
+once a session for automatic updates. A click on a tab or the minimap button prints its own failures every time,
+filling in the list included; only the item reads and counts under it print once a session, so a broken lookup
+can't fill the chat. A failing icon lookup prints each different error once a session, not once per item. If a file of the add-on fails
 while the game loads it, the add-on says which one once loading is done, but cannot show the error itself: type
 `/console scriptErrors 1` and `/reload` to see it. Please report any of these with the text.
 
@@ -178,11 +178,12 @@ replaces that. Nothing added since has been checked in game. These assumptions i
 - The icon comes from `C_Item.GetItemIconByID`, which ForeverAPI's probe data
   ([github.com/zmarotrix/ForeverAPI](https://github.com/zmarotrix/ForeverAPI), MIT) marks as verified in game. The
   `GetItemIcon` and `GetItemInfoInstant` globals are missing on Forever; they stay as fallbacks for other clients.
-  A failing lookup shows the question mark and is reported once a session.
+  A failing lookup shows the question mark, and each different error is reported once a session.
 - Links go into chat with `ChatFrameUtil.InsertLink`, which ForeverAPI lists as in game; `ChatEdit_InsertLink`, the
   deprecated shim for it, is the fallback.
-- `GameTooltip:SetItemByID` (with `SetHyperlink` as a fallback), `DressUpItemLink`, `IsShiftKeyDown`,
-  `IsControlKeyDown` and `GetCursorPosition` behave as on modern clients. Each is checked or guarded. Without
+- `GameTooltip:SetItemByID` (with `SetHyperlink` as a fallback) and `DressUpItemLink` behave as on modern clients.
+  ForeverAPI's probe data marks `IsShiftKeyDown`, `IsControlKeyDown` and `GetCursorPosition` as verified in game.
+  Each is checked or guarded all the same. Without
   `SetItemByID` and `SetHyperlink` a row shows the add-on's own tooltip; without either chat function or
   `DressUpItemLink`, shift- or ctrl-click says the client can't do it. Without
   `IsShiftKeyDown` and `IsControlKeyDown` every click counts as a plain click, which does nothing, and nothing is

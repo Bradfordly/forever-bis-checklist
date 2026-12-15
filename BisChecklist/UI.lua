@@ -109,8 +109,8 @@ local function currentSource()
   return sourceByKey(getSettings().source) or sources[1]
 end
 
--- True while a typed slash command or a click runs: its errors are always printed; automatic work prints each
--- error once.
+-- True while a typed slash command or a click on a row runs: its errors are always printed; automatic work
+-- prints each error once.
 local typing = false
 local function guard(what, fn, ...)
   if typing then return Api.Guard(what, fn, ...) end
