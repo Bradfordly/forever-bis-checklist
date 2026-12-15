@@ -150,9 +150,9 @@ filling and updating the window, the row and item tooltips, clicks, the minimap 
 also printed in chat as "BiS Checklist: error while ...": every time for a command you typed or a click on a row,
 once a session for automatic updates. A click on a tab or the minimap button prints its own failures every time,
 filling in the list included; only the item reads and counts under it print once a session, so a broken lookup
-can't fill the chat. A failing icon lookup prints each different error once a session, not once per item. If a file of the add-on fails
-while the game loads it, the add-on says which one once loading is done, but cannot show the error itself: type
-`/console scriptErrors 1` and `/reload` to see it. Please report any of these with the text.
+can't fill the chat. A failing icon lookup prints each different error once a session, not once per item. If a
+file of the add-on fails while the game loads it, the add-on says which one once loading is done, but cannot show
+the error itself: type `/console scriptErrors 1` and `/reload` to see it. Please report any of these with the text.
 
 ## Unverified in game
 
