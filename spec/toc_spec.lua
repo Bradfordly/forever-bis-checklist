@@ -18,6 +18,14 @@ describe("BisChecklist.toc", function()
     assert.is_true(found)
   end)
 
+  it("saves the settings in BisChecklistDB", function()
+    local found = false
+    for line in io.lines(DIR .. "BisChecklist.toc") do
+      if line:gsub("\r$", ""):match("^## SavedVariables: BisChecklistDB%s*$") then found = true end
+    end
+    assert.is_true(found)
+  end)
+
   it("lists files that exist, in load order", function()
     local files = tocFiles()
     -- Boot first (it checks the others loaded), then Core, data, the adapters, and the UI that uses all three.
@@ -51,6 +59,15 @@ describe("BisChecklist.toc", function()
           file .. " has code after its loaded mark: " .. line)
       end
     end
+  end)
+
+  it("ships a notice that the MIT licence does not cover the ranking data", function()
+    local f = assert(io.open(DIR .. "NOTICE.txt", "r"), "NOTICE.txt is missing")
+    local text = f:read("*a")
+    f:close()
+    assert.matches("does not cover the ranking data in Data.lua", text, 1, true)
+    local data = assert(io.open(DIR .. "Data.lua", "r")):read("*a")
+    assert.matches("does not cover the ranking data", data, 1, true)
   end)
 
   it("loads every file as valid Lua", function()

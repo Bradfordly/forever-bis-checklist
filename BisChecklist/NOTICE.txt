@@ -1,0 +1,7 @@
+BiS Checklist
+
+The add-on's code is under the MIT licence in LICENSE.
+
+That licence does not cover the ranking data in Data.lua. Which item each site (Wowhead, Icy Veins,
+Mobalytics) ranks best for each slot is that site's work. Data.lua copies it as facts (slot, item, item ID and
+where the item comes from), and the MIT licence grants nothing over it or over the sites' pages.

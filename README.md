@@ -3,11 +3,26 @@
 Out-of-combat best-in-slot checklist add-on for WoW: Forever.
 
 For each gear slot it shows the best-in-slot item, whether you have it (equipped, in your bags or in your bank),
-and where it drops or how it is crafted. Item tooltips get a "Best in slot: <slot>" line for items on the list.
+and where it drops or how it is crafted. Item tooltips get a "Best in slot (Wowhead): <slot>" line for each list an
+item is on.
 
-The list in this first version is the Affliction Warlock raid list (level 60, Horde). It is a static table in
-[`BisChecklist/Data.lua`](BisChecklist/Data.lua); entries still marked `todo` have an unknown item ID or an
-unconfirmed source.
+The lists are for an Affliction Warlock, judged on raid boss DPS (level 60, Horde). Each BiS site's list has its own
+tab in the window. They are static tables in [`BisChecklist/Data.lua`](BisChecklist/Data.lua): nothing is fetched
+while you play.
+
+| Tab | Page | List used | Read |
+| --- | --- | --- | --- |
+| Wowhead | [Affliction Warlock DPS BiS Gear (WoW: Forever)](https://www.wowhead.com/forever/guide/classes/warlock/affliction/bis-gear) | Raid BiS (page updated 2026-12-14) | 2026-12-14 |
+| Icy Veins | [Affliction Warlock DPS Gear and Best in Slot (WoW: Forever)](https://www.icy-veins.com/wow-forever/affliction-warlock-ranged-dps-pve-gear-best-in-slot) | Complete Pre-Raid BiS: the page has no raid list yet (page updated 2026-12-12) | 2026-12-14 |
+| Mobalytics | Mobalytics' Affliction raid list (preview); its address was not recorded | The add-on's first list, with its remaining TODOs; three item IDs (278495, 275982, 272438) and the neck's and the signet's sources now come from Wowhead, which also confirmed 280888 | 2026-12-13 |
+
+Wowhead and Icy Veins have a WoW: Forever page, so no Classic Era page was needed. Only slot, item and source facts
+are copied. Every item ID was checked against the Forever item database (`db.icy-veins.com/wow-forever/items/<id>`)
+on 2026-12-14. Entries still marked `todo` have an unknown item ID or an unconfirmed source. The Mobalytics tab is the
+add-on's first list, with these changes from Wowhead: the item IDs of King's Covenant (278495), Warden's Signet of
+Brilliance (275982) and Weakness Analyzer (272438) were filled in, and Demonheart Gloves' 280888 was confirmed. King's
+Covenant and the signet now give Wowhead's sources. The TODOs for those four were cut to what is still unknown:
+King's Covenant's boss and the gloves' tier token drop. The signet and the trinket no longer have a TODO.
 
 ## Install
 
@@ -75,7 +90,7 @@ To install by hand instead:
 
 1. Copy the `BisChecklist` folder into `_forever_/Interface/AddOns/`, so the path is
    `_forever_/Interface/AddOns/BisChecklist/BisChecklist.toc`. The folder must be named `BisChecklist`. It carries its
-   own copy of the MIT licence.
+   own copy of the MIT licence, and NOTICE.txt, which says the licence does not cover the ranking data in `Data.lua`.
 2. Restart the game client: the game only finds new files when it starts. `/reload` is enough only when an update
    changes Lua files that were already installed; for a new install, or an update that adds a file or changes the
    TOC, restart the client.
@@ -85,36 +100,65 @@ load on Classic Era clients.
 
 ## Use
 
-- `/bis` opens or closes the window (`/bischecklist` also works).
-- `/bis missing` prints what you don't have yet, with sources, to chat. An item whose ID the game turned down is
-  marked "not in the game"; one whose count the game could not give is marked "can't check".
-- `/bis check` prints, for each entry, what the game says about its item ID: the game's name for it, "not loaded
-  yet" (run it again a moment later), or that the game does not know the ID.
+- `/bis` opens or closes the window (`/bischecklist` also works). So does a click on the minimap button.
+- `/bis missing` prints what you don't have yet from the selected tab's list, with sources, to chat. An item whose ID
+  the game turned down is marked "not in the game"; one whose count the game could not give is marked "can't check".
+- `/bis check` prints, for each entry of the selected tab's list, what the game says about its item ID: the game's
+  name for it, "not loaded yet" (run it again a moment later), or that the game does not know the ID.
+- Both take a list: `/bis missing icyveins`, `/bis check wowhead`. A list's name or the start of it works too
+  (`/bis missing icy`). This does not change the selected tab.
+- `/bis minimap` hides or shows the minimap button (`/bis minimap hide`, `/bis minimap show`).
+- Anything else after `/bis` prints the list of commands and lists.
+
+The window has a tab per list along the top; hover over a tab to see its page, address and date. The title and
+the line under the summary name the selected list's site and page. The selected tab is saved.
+
+Each row is one block: the slot, the item's icon and the item on the first line with its status at the right, then
+where the item comes from and any TODO under the name, wrapped to the window's width, and a faint line before the
+next slot. The icon needs only the item ID, so it shows before the item has loaded; an entry with no item ID, or one
+the game turned down, shows a question mark. Drag the bottom right corner to resize the window (its size is saved),
+and scroll the list with the mouse wheel or the scroll bar.
+
+Hover over a row or its icon for the item's tooltip. Once the game has loaded the item, that is the game's own
+tooltip, with the list's source, TODO and item ID under it (and the list's name, when the game names the item
+differently); until then it is the add-on's own, with the list's name, source, TODO and item ID. Shift-click a row
+or its icon to put the item's link in the chat line you are typing; ctrl-click it to see it in the dressing room.
+The dressing room can't show a neck, a ring or a trinket, so those rows don't offer it, and ctrl-clicking one says
+so.
+
+The minimap button's tooltip says how many items of the selected list you own, and how many it can't check when
+the game could not give their counts. Drag the button to move it round the
+minimap; where you leave it is saved.
 
 Statuses: **Equipped**, **In bags**, **In bank**, **Missing**, and **Unknown item** for list entries whose item ID
 isn't known yet. Bag and bank counts come from the game's item count (`C_Item.GetItemCount`). An item listed for
 two slots, such as one trinket for both trinket slots, needs two copies. A worn item counts as Equipped whichever
-slot it is in, so a one-handed item listed under main hand but worn only in the off hand shows as Equipped.
+slot it is in, so a one-handed item listed under main hand but worn only in the off hand shows as Equipped. An item
+with a random suffix ("of Shadow Wrath") is listed under its base name, and a copy with any suffix counts as owned:
+the add-on goes by item ID, which the suffix does not change, so check the suffix yourself.
 
-Entries with an unknown or unconfirmed detail show an orange TODO line in the window and in `/bis missing`; hover
-over a row to read the full source, the TODO and the item ID.
+Items in the window show as their link, in the item's quality colour, once the game has loaded them; until then the
+row shows the list's own name. If the game's name differs from the list's, the list's follows in grey. The window,
+`/bis check` and `/bis missing` ask the game to load every item of the list they show. An item ID the game turns
+down shows as **Not in game**; an item whose count the game could not give shows as **Can't check**, not Missing.
 
-Item names in the window come from the game once it has loaded the item, in the item's quality colour; until then
-the row shows the list's own name. If the game's name differs from the list's, the list's follows in grey. The
-window, `/bis check` and `/bis missing` ask the game to load every listed item. An item ID the game turns down
-shows as **Not in game**; an item whose count the game could not give shows as **Can't check**, not Missing.
+Settings (selected tab, minimap button position and visibility, window size) are saved per account in
+`WTF\Account\<account>\SavedVariables\BisChecklist.lua`.
 
 The game hides Lua errors unless the `scriptErrors` setting is on. So errors in the add-on's own work (opening,
-filling and updating the window, the row and item tooltips, and the slash commands) are also printed in chat as
-"BiS Checklist: error while ...": every time for a command you typed, once a session for automatic updates. If a
+filling and updating the window, the row and item tooltips, clicks, the minimap button and the slash commands) are
+also printed in chat as "BiS Checklist: error while ...": every time for a command you typed or a click on a row,
+once a session for automatic updates. A click on a tab or the minimap button prints its own failures every time,
+filling in the list included; only the item reads and counts under it print once a session, so a broken lookup
+can't fill the chat. A failing icon lookup prints each different error once a session, not once per item. If a
 file of the add-on fails while the game loads it, the add-on says which one once loading is done, but cannot show
 the error itself: type `/console scriptErrors 1` and `/reload` to see it. Please report any of these with the text.
 
 ## Unverified in game
 
-The first version (6a11c33) was installed in game once: the window opened with no items in it, and no error showed.
-The cause was not found; the window now fills its rows before any game call and prints errors in chat (above).
-Beyond that, nothing here has been checked in game. These assumptions in particular need checking:
+A screenshot of a5f8b73 in game shows the window with all 16 rows, their statuses and the summary line. It also
+showed each row's source and TODO lines running into the next row and being cut short; the row layout above
+replaces that. Nothing added since has been checked in game. These assumptions in particular need checking:
 
 - `C_Item.GetItemCount` with `includeBank` counts the bank. ForeverAPI confirms only that the function exists, returns
   a number, and (per Blizzard's docs) takes that argument.
@@ -125,8 +169,31 @@ Beyond that, nothing here has been checked in game. These assumptions in particu
 - `debugstack` exists in game (ForeverAPI lists it, undocumented), but its output is unverified. It is used only to
   add a stack to the errors handed to the game's error handler.
 - `TooltipDataProcessor` exists on Forever; if not, the add-on runs without tooltip lines.
-- The window layout (`BasicFrameTemplateWithInset`, with a plain frame instead if creating it fails or the frame
-  comes back without the template's `CloseButton`), and the TOC loading on interface 16001.
+- The item link comes from `C_Item.GetItemInfo`, whose second value is the link; ForeverAPI's probe data (below)
+  marks it as verified in game. The older `GetItemInfo` global is missing on Forever and stays as a fallback for
+  other clients. The client's `C_Item.GetItemLink` takes an item location (a bag or equipment slot), not an item ID,
+  so it is not used.
+- `DressUpItemLink` exists on Forever (ForeverAPI lists it, undocumented). That it returns false for an item it
+  can't show is how Blizzard's code behaves elsewhere.
+- The icon comes from `C_Item.GetItemIconByID`, which ForeverAPI's probe data
+  ([github.com/zmarotrix/ForeverAPI](https://github.com/zmarotrix/ForeverAPI), MIT) marks as verified in game. The
+  `GetItemIcon` and `GetItemInfoInstant` globals are missing on Forever; they stay as fallbacks for other clients.
+  A failing lookup shows the question mark, and each different error is reported once a session.
+- Links go into chat with `ChatFrameUtil.InsertLink`, which ForeverAPI lists as in game; `ChatEdit_InsertLink`, the
+  deprecated shim for it, is the fallback.
+- `GameTooltip:SetItemByID` (with `SetHyperlink` as a fallback) and `DressUpItemLink` behave as on modern clients.
+  ForeverAPI's probe data marks `IsShiftKeyDown`, `IsControlKeyDown` and `GetCursorPosition` as verified in game.
+  Each is checked or guarded all the same. Without
+  `SetItemByID` and `SetHyperlink` a row shows the add-on's own tooltip; without either chat function or
+  `DressUpItemLink`, shift- or ctrl-click says the client can't do it. Without
+  `IsShiftKeyDown` and `IsControlKeyDown` every click counts as a plain click, which does nothing, and nothing is
+  said. Without `GetCursorPosition`, dragging the minimap button reports an error once and the button stays put.
+- The window layout: `BasicFrameTemplateWithInset` (a plain frame instead if creating it fails or the frame comes
+  back without the template's `CloseButton`), `UIPanelScrollFrameTemplate` (a plain scroll frame moved by the mouse
+  wheel instead), `UIPanelButtonTemplate` for the tabs (plain buttons instead), `SetResizeBounds` (or the older
+  `SetMinResize`), and the TOC loading on interface 16001.
+- The minimap button's textures (`MiniMap-TrackingBorder`, the zoom button highlight, and the Curse of Shadow icon)
+  and its distance from the minimap's centre (half the minimap's width plus 10 px) on a round minimap.
 - `ITEM_DATA_LOAD_RESULT` reports `false` for an item ID the server does not know. Blizzard's docs say so; it has not
   been seen in game.
 
@@ -135,21 +202,28 @@ Beyond that, nothing here has been checked in game. These assumptions in particu
 `/bis` refuses to open in combat, and the window closes again if anything else shows it in combat (bringing the
 interface back with Alt+Z, say). While the window is open it listens for the start of combat
 (`PLAYER_REGEN_DISABLED`) and closes at once; it listens to no other combat events, and the window stops listening
-to all of its events when it closes. Nothing refreshes, and no tooltip lines are added, in combat.
+to all of its events when it closes. Nothing refreshes in combat, item tooltips get no lines, and the row and tab
+tooltips do not show.
 
 One listener stays for the rest of the session once started: the first `/bis`, `/bis check` or `/bis missing` starts
 it, and it hears the game's item load results (`ITEM_DATA_LOAD_RESULT` and `GET_ITEM_INFO_RECEIVED`) whether the
 window is open or not. It only notes which listed item IDs the server turned down, so `/bis check` and `/bis
 missing` can say so with the window closed; it does nothing else, in or out of combat.
 
+In combat the minimap button does not open the window (it says "out of combat only" in chat), and its tooltip shows
+only the add-on's name and "Out of combat only.", without reading your bags. It can still be dragged.
+
 ## Development
 
 `BisChecklist/Core.lua` (slots, ownership status, what is missing) and `BisChecklist/Data.lua` are plain Lua with
-no WoW globals. `WowApi.lua` wraps the few game functions used, and `UI.lua` is the window and slash command.
+no WoW globals. `WowApi.lua` wraps the few game functions used, and `UI.lua` is the window, its tabs, the minimap
+button and the slash command. The minimap button is the add-on's own, with no library (no LibDBIcon or
+LibDataBroker).
 `Boot.lua` loads first and, once the game has loaded the add-on, says in chat if any other file did not finish.
 
-Tests use [busted](https://lunarmodules.github.io/busted/) and lint uses [luacheck](https://github.com/lunarmodules/luacheck), on Lua 5.1; both run in GitHub Actions on every pull
-request. To run them locally:
+Tests use [busted](https://lunarmodules.github.io/busted/) and lint uses
+[luacheck](https://github.com/lunarmodules/luacheck), on Lua 5.1; both run in GitHub Actions on every pull request.
+To run them locally:
 
 ```sh
 luarocks --lua-version 5.1 install busted 2.3.0-1
@@ -173,4 +247,8 @@ Dependabot proposes updates to the actions; `.github/dependabot.yml` says how to
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The licence covers the add-on's code and documentation. It does not cover the ranking
+data in [`BisChecklist/Data.lua`](BisChecklist/Data.lua): which item each site ranks best for each slot is that
+site's work, copied as facts (slot, item, item ID and where it comes from), and the MIT licence grants nothing over
+it or over the sites' pages. The add-on folder carries the same note in `BisChecklist/NOTICE.txt`, and `Data.lua`
+says so in its header.

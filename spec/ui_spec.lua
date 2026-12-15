@@ -6,7 +6,9 @@ local FILES = { "Boot.lua", "Core.lua", "Data.lua", "WowApi.lua", "UI.lua" }
 local GLOBALS = {
   "CreateFrame", "UIParent", "UISpecialFrames", "SlashCmdList", "GameTooltip", "SLASH_BISCHECKLIST1",
   "SLASH_BISCHECKLIST2", "GetInventoryItemID", "C_Item", "C_Timer", "InCombatLockdown", "TooltipDataProcessor",
-  "Enum", "geterrorhandler",
+  "Enum", "geterrorhandler", "GameFontHighlightSmall", "GetItemInfo", "IsShiftKeyDown", "IsControlKeyDown",
+  "ChatEdit_InsertLink", "DressUpItemLink", "GetCursorPosition", "Minimap", "BisChecklistDB", "GetItemIcon",
+  "GetItemInfoInstant",
 }
 
 local FIXTURE = {
@@ -14,13 +16,26 @@ local FIXTURE = {
   { slot = "neck", name = "Fixture Chain", todo = "Fixture todo text" },
 }
 
+-- Two sources: Alpha (the fixture above) and Beta, a list of one item of its own.
+local BETA = {
+  { slot = "head", name = "Beta Cowl", itemID = 301, source = "Beta Boss" },
+}
+local function fixtureSources()
+  return {
+    { key = "alpha", name = "Alpha", page = "Alpha BiS", url = "https://alpha.example/bis", retrieved = "2026-12-01",
+      list = FIXTURE },
+    { key = "beta", name = "Beta", page = "Beta BiS", url = "https://beta.example/bis", retrieved = "2026-12-02",
+      note = "Beta note", list = BETA },
+  }
+end
+
 local TEMPLATE = "BasicFrameTemplateWithInset"
 
 local function noop() end
 
 -- A stub widget. Unknown methods are no-ops; game, when given, can make some of them fail.
 local function newWidget(name, game)
-  local w = { name = name, scripts = {}, events = {}, shown = true, lines = {}, fontStrings = {} }
+  local w = { name = name, scripts = {}, events = {}, shown = true, lines = {}, fontStrings = {}, points = {} }
   function w:SetScript(kind, fn) self.scripts[kind] = fn end
   function w:RegisterEvent(event)
     if game and game.failEvent == event then error("cannot register " .. event) end
@@ -46,6 +61,34 @@ local function newWidget(name, game)
   function w:StartMoving() self.moving = true end
   function w:RegisterForDrag(button) self.drag = button end
   function w:SetWordWrap(wrap) self.wordWrap = wrap end
+  function w:SetPoint(...) self.points[#self.points + 1] = { ... } end
+  function w:ClearAllPoints() self.points = {} end
+  function w:SetWidth(width) self.width = width end
+  function w:GetWidth() return self.width end
+  function w:SetHeight(height) self.height = height end
+  function w:GetHeight() return self.height end
+  function w:SetSize(width, height) self.width, self.height = width, height end
+  function w:SetFontString(fs) self.fontString = fs end
+  function w:SetTexture(texture) self.texture = texture end
+  -- Wrapped text: 12 px a line, a line holding width / 6 letters (escape sequences counted too).
+  function w:GetStringHeight()
+    local text = self.text or ""
+    if text == "" then return 0 end
+    if not self.width or self.wordWrap == false then return 12 end
+    return 12 * math.ceil(#text * 6 / self.width)
+  end
+  function w:SetVerticalScroll(y) self.scrolled = y end
+  function w:GetVerticalScroll() return self.scrolled or 0 end
+  w.GetVerticalScrollRange = function() return game and game.scrollRange or 0 end
+  function w:SetScrollChild(child) self.scrollChild = child end
+  function w:GetText() return self.text end
+  function w:IsVisible() return self.shown end
+  function w:SetFontObject(font) self.fontObject = font end
+  function w:GetFont()
+    if rawget(self, "fontObject") then return "Fonts\\FRIZQT__.TTF", 10, "" end
+    if game and game.noFont == self.font then return nil end
+    return "Fonts\\ARIALN.TTF", 10, ""
+  end
   w.CreateFontString = function(_, _, _, font)
     if game and game.failFont == font then error("no font " .. font) end
     local fs = newWidget(nil, game)
@@ -53,7 +96,11 @@ local function newWidget(name, game)
     w.fontStrings[#w.fontStrings + 1] = fs
     return fs
   end
-  w.CreateTexture = function() return newWidget(nil, game) end
+  w.CreateTexture = function()
+    local tex = newWidget(nil, game)
+    tex.isTexture, tex.owner = true, w
+    return tex
+  end
   return setmetatable(w, { __index = function() return noop end })
 end
 
@@ -64,12 +111,16 @@ end
 -- "ignored" (CreateFrame makes the frame without it); countError[id], nameError[id] and requestError[id] to make
 -- GetItemCount, GetItemNameByID and RequestLoadItemDataByID fail for an item; nameCalls[id] counts name lookups;
 -- failFont and failEvent to make that font or event fail; failClose to make the close button fail.
--- opts.realData keeps the real Data.lua list; opts.skip names files to leave out, as if they failed to load.
+-- links[id] for the link GetItemInfo gives; modifier = "shift" or "ctrl" for the key held; chatOpen when a chat line
+-- is open (ChatEdit_InsertLink takes the link); cursor = { x, y }.
+-- opts.realData keeps the real Data.lua lists (otherwise the two fixture sources stand in); opts.saved is what the
+-- game saved (BisChecklistDB); opts.skip names files to leave out, as if they failed to load.
 local function loadAddon(opts)
   opts = opts or {}
   local t = {
     game = { combat = false, inventoryCalls = 0, names = {}, quality = {}, counts = {}, requested = {},
-      countError = {}, nameError = {}, requestError = {}, nameCalls = {} },
+      countError = {}, nameError = {}, requestError = {}, nameCalls = {}, links = {}, chat = {}, dressed = {},
+      icons = {}, cursor = { 0, 0 } },
     printed = {}, frames = {}, ns = {}, errors = {},
   }
   local game = t.game
@@ -79,6 +130,9 @@ local function loadAddon(opts)
     local w = newWidget(name, game)
     w.kind, w.parent = kind, parent
     if template == TEMPLATE and game.template == "ignored" then template = nil end
+    if name == "BisChecklistMinimapButton" and game.failButtonDrag then
+      w.RegisterForDrag = function() error("no drag") end
+    end
     w.template = template
     if template == TEMPLATE then w.CloseButton = newWidget(nil, game) end
     t.frames[#t.frames + 1] = w
@@ -89,6 +143,7 @@ local function loadAddon(opts)
   _G.SlashCmdList = {}
   _G.GameTooltip = newWidget("GameTooltip")
   _G.GameTooltip.shown = false
+  _G.GameFontHighlightSmall = { name = "GameFontHighlightSmall" }
   _G.GetInventoryItemID = function()
     game.inventoryCalls = game.inventoryCalls + 1
     return nil
@@ -104,12 +159,28 @@ local function loadAddon(opts)
       return game.names[id]
     end,
     GetItemQualityByID = function(id) return game.quality[id] end,
+    GetItemIconByID = function(id) return game.icons[id] end,
     IsItemDataCachedByID = function(id) return game.names[id] ~= nil end,
     RequestLoadItemDataByID = function(id)
       if game.requestError[id] then error(game.requestError[id]) end
       game.requested[id] = true
     end,
   }
+  _G.GetItemInfo = function(id) return game.names[id], game.links[id] end
+  _G.IsShiftKeyDown = function() return game.modifier == "shift" end
+  _G.IsControlKeyDown = function() return game.modifier == "ctrl" end
+  _G.ChatEdit_InsertLink = function(link)
+    if not game.chatOpen then return false end
+    game.chat[#game.chat + 1] = link
+    return true
+  end
+  _G.DressUpItemLink = function(link) game.dressed[#game.dressed + 1] = link end
+  _G.GetCursorPosition = function() return game.cursor[1], game.cursor[2] end
+  _G.Minimap = newWidget("Minimap", game)
+  _G.Minimap.width = 140
+  _G.Minimap.GetCenter = function() return 100, 100 end
+  _G.Minimap.GetEffectiveScale = function() return 1 end
+  _G.BisChecklistDB = nil
   _G.InCombatLockdown = function() return game.combat end
   _G.Enum = { TooltipDataType = { Item = 0 } }
   _G.TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) t.postCall = fn end }
@@ -120,12 +191,14 @@ local function loadAddon(opts)
   for _, file in ipairs(FILES) do
     if not skip[file] then
       assert(loadfile("BisChecklist/" .. file))("BisChecklist", t.ns)
-      if file == "Data.lua" and not opts.realData then t.ns.Data.list = FIXTURE end
+      if file == "Data.lua" and not opts.realData then t.ns.Data.sources = opts.sources or fixtureSources() end
       if file == "WowApi.lua" then
         t.ns.Api.Print = function(msg) t.printed[#t.printed + 1] = msg end
       end
     end
   end
+  -- As the game does: the saved settings arrive after the add-on's files have run (and before ADDON_LOADED).
+  _G.BisChecklistDB = opts.saved
 
   function t.mainFrame()
     local found
@@ -141,9 +214,36 @@ local function loadAddon(opts)
     end
     return n
   end
+  -- The shown row for an item.
   function t.row(itemName)
     for _, f in ipairs(t.frames) do
-      if type(rawget(f, "entry")) == "table" and f.entry.name == itemName then return f end
+      if type(rawget(f, "entry")) == "table" and f.entry.name == itemName and f.shown then return f end
+    end
+  end
+  -- The shown rows, top to bottom.
+  function t.rows()
+    local list = {}
+    for _, f in ipairs(t.frames) do
+      if type(rawget(f, "entry")) == "table" and f.shown then list[#list + 1] = f end
+    end
+    table.sort(list, function(a, b) return a.points[1][5] > b.points[1][5] end)
+    return list
+  end
+  -- The tab button for a source name.
+  function t.tab(name)
+    for _, f in ipairs(t.frames) do
+      if type(rawget(f, "source")) == "table" and f.source.name == name then return f end
+    end
+  end
+  function t.minimapButton()
+    for _, f in ipairs(t.frames) do
+      if rawget(f, "name") == "BisChecklistMinimapButton" then return f end
+    end
+  end
+  -- Fires ADDON_LOADED for the add-on at every frame listening for it (Boot.lua's and UI.lua's).
+  function t.addonLoaded()
+    for _, f in ipairs(t.frames) do
+      if f.events.ADDON_LOADED then f.scripts.OnEvent(f, "ADDON_LOADED", "BisChecklist") end
     end
   end
   -- The window's summary line.
@@ -266,7 +366,7 @@ describe("UI", function()
       local neck = t.row("Fixture Chain")
       neck.scripts.OnEnter(neck)
       assert.is_true(_G.GameTooltip:IsShown())
-      assert.are.same({ "Fixture Chain", "Source unknown", "TODO: Fixture todo text" }, _G.GameTooltip.lines)
+      assert.are.same({ "Fixture Chain", "Alpha: Source unknown", "TODO: Fixture todo text" }, _G.GameTooltip.lines)
     end)
 
     it("shows nothing in combat", function()
@@ -295,7 +395,7 @@ describe("UI", function()
       local t = loadAddon()
       local tip = newWidget("ItemTooltip")
       t.postCall(tip, { id = 101 })
-      assert.are.same({ "Best in slot: Head" }, tip.lines)
+      assert.are.same({ "Best in slot (Alpha): Head" }, tip.lines)
     end)
 
     it("adds nothing for an item not on the list", function()
@@ -321,7 +421,7 @@ describe("UI", function()
     it("shows the slot and name of every entry of the real list as soon as it opens", function()
       local t = loadAddon({ realData = true })
       bis("")
-      for _, entry in ipairs(t.ns.Data.list) do
+      for _, entry in ipairs(t.ns.Data.sources[1].list) do
         local r = t.row(entry.name)
         assert.is_table(r, entry.name)
         assert.are.equal(entry.name, r.name.text)
@@ -386,8 +486,174 @@ describe("UI", function()
       assert.is_true(frame:IsShown())
       assert.are.equal("Fixture Hood", t.row("Fixture Hood").name.text)
       assert.are.equal(1, t.count(function(f) return rawget(f, "name") == "BisChecklistFrame" end))
-      assert.are.equal(2, t.count(function(f) return rawget(f, "parent") == frame and f.kind == "Frame" end))
+      assert.are.equal(2, #t.rows())
+      assert.are.equal(2, t.count(function(f) return type(rawget(f, "entry")) == "table" end))
       assert.are.same({ "BisChecklistFrame" }, _G.UISpecialFrames)
+    end)
+
+    it("lays each row out as one block: the slot level with the name, the source and TODO under it", function()
+      local t = loadAddon()
+      bis("")
+      for _, name in ipairs({ "Fixture Hood", "Fixture Chain" }) do
+        local r = t.row(name)
+        assert.are.equal(r.slot.points[1][5], r.name.points[1][5], name)
+        assert.is_true(r.source.points[1][5] < r.name.points[1][5], name)
+        assert.are.equal(r.name.points[1][4], r.source.points[1][4], name)
+        -- Everything inside the row, with room to spare at its foot.
+        local lowest = r.source
+        if r.todo.shown and r.todo.text ~= "" then lowest = r.todo end
+        assert.is_true(-lowest.points[1][5] + lowest:GetStringHeight() < r.height, name)
+      end
+      local chain = t.row("Fixture Chain")
+      assert.is_true(chain.todo.points[1][5] < chain.source.points[1][5])
+      assert.is_false(t.row("Fixture Hood").todo.shown)
+    end)
+
+    it("stacks the rows with a gap, so a row's lines never run into the next one", function()
+      local t = loadAddon()
+      bis("")
+      local list = t.rows()
+      assert.are.equal(2, #list)
+      local first, second = list[1], list[2]
+      assert.are.equal("Fixture Hood", first.entry.name)
+      assert.is_true(-second.points[1][5] > -first.points[1][5] + first.height)
+    end)
+
+    it("wraps a long source or TODO onto more lines and makes the row taller", function()
+      local long = string.rep("A long TODO line that goes on. ", 12)
+      local list = { { slot = "head", name = "Hood", itemID = 1, source = "Boss", todo = long } }
+      local t = loadAddon({ sources = { { key = "a", name = "A", page = "p", url = "https://a.example/",
+        retrieved = "2026-12-01", list = list } } })
+      bis("")
+      local r = t.row("Hood")
+      assert.is_true(r.todo.wordWrap)
+      assert.is_true(r.source.wordWrap)
+      assert.is_true(r.todo:GetStringHeight() > 12)
+      assert.is_true(r.height > 3 * 12 + r.todo:GetStringHeight() - 12)
+    end)
+
+    it("reflows the rows to the new width when the window is resized, and saves the size", function()
+      local link = "|cffa335ee|Hitem:101::::::::60:::::|h[Fixture Hood]|h|r"
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      t.game.links[101] = link
+      t.game.counts[101] = 1
+      bis("")
+      local frame = t.mainFrame()
+      local hood = t.row("Fixture Hood")
+      local before = hood.source.width
+      local status = hood.status.text
+      assert.matches("In bags", status)
+      frame.width = frame.width + 200
+      frame.scripts.OnSizeChanged(frame)
+      assert.are.equal(before + 200, hood.source.width)
+      -- Only the layout changes: the link, the status and the summary stay.
+      assert.are.equal(link, hood.name.text)
+      assert.are.equal(status, hood.status.text)
+      assert.matches("^Owned 1 of 2", t.header())
+      local grip
+      for _, f in ipairs(t.frames) do
+        if rawget(f, "parent") == frame and f.scripts.OnMouseUp then grip = f end
+      end
+      grip.scripts.OnMouseUp(grip)
+      assert.are.equal(frame.width, _G.BisChecklistDB.window.width)
+    end)
+
+    it("keeps a size reached when the window closes in mid-resize", function()
+      local t = loadAddon()
+      t.addonLoaded()
+      bis("")
+      local frame = t.mainFrame()
+      frame.width, frame.height = 1000, 800
+      frame:Hide()
+      assert.are.equal(1000, _G.BisChecklistDB.window.width)
+      assert.are.equal(800, _G.BisChecklistDB.window.height)
+    end)
+
+    it("does not leave the list scrolled past its end", function()
+      local t = loadAddon()
+      bis("")
+      local scroll
+      for _, f in ipairs(t.frames) do
+        if f.kind == "ScrollFrame" then scroll = f end
+      end
+      scroll.scrolled = 500
+      t.game.scrollRange = 60
+      local frame = t.mainFrame()
+      frame.width = frame.width + 100
+      frame.scripts.OnSizeChanged(frame)
+      assert.are.equal(60, scroll.scrolled)
+    end)
+
+    it("anchors the page line to the window's top edge, lets it wrap, and starts the list below it", function()
+      local t = loadAddon()
+      bis("")
+      local frame = t.mainFrame()
+      local info
+      for _, fs in ipairs(frame.fontStrings) do
+        if type(rawget(fs, "text")) == "string" and fs.text:find("^Alpha: Alpha BiS") then info = fs end
+      end
+      assert.is_table(info)
+      assert.are.equal(2, #info.points)
+      assert.are.equal("TOPLEFT", info.points[1][1])
+      assert.are.equal("TOPRIGHT", info.points[2][1])
+      assert.are.equal("TOPRIGHT", info.points[2][3])
+      assert.are.equal(info.points[1][5], info.points[2][5])
+      assert.is_true(info.wordWrap)
+      local scroll
+      for _, f in ipairs(t.frames) do
+        if f.kind == "ScrollFrame" then scroll = f end
+      end
+      -- Two lines of page text (12 px each) fit between the page line's top and the list's top.
+      assert.is_true(scroll.points[1][5] <= info.points[1][5] - 2 * 12)
+    end)
+
+    it("titles the window with the selected list", function()
+      local t = loadAddon()
+      bis("")
+      local title = t.mainFrame().fontStrings[1]
+      assert.are.equal("Best in slot: Affliction Warlock (Alpha: Alpha BiS)", title.text)
+      t.tab("Beta").scripts.OnClick(t.tab("Beta"))
+      assert.are.equal("Best in slot: Affliction Warlock (Beta: Beta BiS)", title.text)
+    end)
+
+    it("does not call the real Icy Veins pre-raid list a raid list", function()
+      local t = loadAddon({ realData = true })
+      bis("")
+      local icy = t.tab("Icy Veins")
+      icy.scripts.OnClick(icy)
+      local title = t.mainFrame().fontStrings[1].text
+      assert.matches("Pre%-Raid", title)
+      assert.is_nil(title:find("(raid)", 1, true))
+    end)
+
+    it("opens at the saved size", function()
+      local t = loadAddon({ saved = { window = { width = 900, height = 700 } } })
+      bis("")
+      assert.are.equal(900, t.mainFrame().width)
+      assert.are.equal(700, t.mainFrame().height)
+    end)
+
+    it("puts the rows in a scrolling list", function()
+      local t = loadAddon()
+      bis("")
+      local scroll
+      for _, f in ipairs(t.frames) do
+        if f.kind == "ScrollFrame" then scroll = f end
+      end
+      assert.is_table(scroll)
+      assert.are.equal(scroll.scrollChild, t.row("Fixture Hood").parent)
+      assert.is_true(scroll.scrollChild.height > 0)
+    end)
+
+    it("gives a row's text the standard font when its font template gave it none", function()
+      local t = loadAddon()
+      t.game.noFont = "GameFontDisableSmall"
+      bis("")
+      local r = t.row("Fixture Hood")
+      assert.are.equal(_G.GameFontHighlightSmall, r.source.fontObject)
+      assert.is_nil(rawget(r.name, "fontObject"))
+      assert.are.equal("Fixture Boss", r.source.text)
     end)
 
     it("lets Escape close it", function()
@@ -503,7 +769,7 @@ describe("UI", function()
 
     it("asks for the other items when asking for one fails", function()
       local t = loadAddon({ realData = true })
-      local ids = t.ns.Core.ItemIDs(t.ns.Data.list)
+      local ids = t.ns.Core.ItemIDs(t.ns.Data.sources[1].list)
       assert.is_true(#ids > 1)
       t.game.requestError[ids[1]] = "no loading"
       bis("check")
@@ -613,7 +879,7 @@ describe("UI", function()
       local t = loadAddon()
       t.ns.Core.Rows = function() error("a|cffff0000b", 0) end
       bis("missing")
-      assert.matches("a||cffff0000b", t.printed[1], 1, true)
+      assert.matches("a||cffff0000b", t.printed[2], 1, true)
     end)
 
     it("moves the window when a row is dragged", function()
@@ -724,7 +990,7 @@ describe("UI", function()
       watcher.scripts.OnEvent(watcher, "GET_ITEM_INFO_RECEIVED", 101, nil)
       t.printed = {}
       bis("check")
-      assert.matches("item 101: the game does not know this ID", t.printed[1])
+      assert.matches("item 101: the game does not know this ID", t.printed[2])
     end)
 
     -- Both frames hear every load result, and the watcher may hear it first.
@@ -853,18 +1119,18 @@ describe("UI", function()
       local t = loadAddon()
       bis("check")
       assert.is_true(t.game.requested[101])
-      assert.matches("Head: Fixture Hood: item 101: not loaded yet", t.printed[1])
-      assert.matches("Neck: Fixture Chain: no item ID in the list", t.printed[2])
+      assert.matches("Head: Fixture Hood: item 101: not loaded yet", t.printed[2])
+      assert.matches("Neck: Fixture Chain: no item ID in the list", t.printed[3])
 
       t.printed = {}
       t.game.names[101] = "Fixture Hood"
       bis("check")
-      assert.matches("item 101: OK, Missing", t.printed[1])
+      assert.matches("item 101: OK, Missing", t.printed[2])
 
       t.printed = {}
       t.game.names[101] = "Other|Hood"
       bis("check")
-      assert.matches("the game calls it \"Other||Hood\"", t.printed[1], 1, true)
+      assert.matches("the game calls it \"Other||Hood\"", t.printed[2], 1, true)
     end)
 
     it("reports an ID the game turned down, with the window never opened", function()
@@ -876,7 +1142,7 @@ describe("UI", function()
       watcher.scripts.OnEvent(watcher, "ITEM_DATA_LOAD_RESULT", 101, false)
       t.printed = {}
       bis("check")
-      assert.matches("item 101: the game does not know this ID", t.printed[1])
+      assert.matches("item 101: the game does not know this ID", t.printed[2])
       assert.is_nil(t.mainFrame())
     end)
 
@@ -889,7 +1155,7 @@ describe("UI", function()
         watcher.scripts.OnEvent(watcher, event, 101, success)
         t.printed = {}
         bis("check")
-        return t.printed[1]
+        return t.printed[2]
       end
       assert.matches("item 101: the game does not know this ID", result("ITEM_DATA_LOAD_RESULT", false))
       assert.matches("item 101: not loaded yet", result("ITEM_DATA_LOAD_RESULT", true))
@@ -940,6 +1206,7 @@ describe("UI", function()
       assert.matches("item 101: OK, Can't check", t.all())
       assert.matches("Neck: Fixture Chain: no item ID in the list", t.all())
     end)
+
   end)
 
   describe("/bis missing", function()
@@ -957,7 +1224,7 @@ describe("UI", function()
       watcher.scripts.OnEvent(watcher, "ITEM_DATA_LOAD_RESULT", 101, false)
       t.printed = {}
       bis("missing")
-      assert.matches("Head: Fixture Hood %(Fixture Boss%) %[item ID 101 is not in the game%]", t.printed[1])
+      assert.matches("Head: Fixture Hood %(Fixture Boss%) %[item ID 101 is not in the game%]", t.printed[2])
     end)
 
     it("says when it can't check an item", function()
@@ -968,11 +1235,773 @@ describe("UI", function()
     end)
 
     it("says when you have everything", function()
-      local t = loadAddon()
-      t.ns.Data.list = { FIXTURE[1] }
+      local sources = fixtureSources()
+      sources[1].list = { FIXTURE[1] }
+      local t = loadAddon({ sources = sources })
       t.game.counts[101] = 1
       bis("missing")
-      assert.are.same({ "you have every item on the list." }, t.printed)
+      assert.are.same({ "Alpha: Alpha BiS, read 2026-12-01", "you have every item on the Alpha list." }, t.printed)
+    end)
+
+    it("uses the selected tab's list", function()
+      local t = loadAddon()
+      bis("")
+      t.tab("Beta").scripts.OnClick(t.tab("Beta"))
+      t.printed = {}
+      bis("missing")
+      assert.are.equal("Beta: Beta BiS, read 2026-12-02. Beta note", t.printed[1])
+      assert.matches("^Head: Beta Cowl %(Beta Boss%)", t.printed[2])
+      assert.is_nil(t.all():find("Fixture", 1, true))
+    end)
+
+    it("takes a list by key or name, in any case, or by the start of one", function()
+      for _, arg in ipairs({ "beta", "Beta", "BE", " beta " }) do
+        local t = loadAddon()
+        bis("missing " .. arg)
+        assert.matches("^Head: Beta Cowl", t.printed[2], arg)
+        assert.is_true(t.game.requested[301], arg)
+      end
+    end)
+
+    it("names the lists when it is given one that does not exist", function()
+      local t = loadAddon()
+      bis("missing gamma")
+      assert.are.same({ "no list called \"gamma\". Lists: alpha, beta." }, t.printed)
+    end)
+
+    it("does not change the selected tab", function()
+      local t = loadAddon()
+      t.addonLoaded()
+      bis("missing beta")
+      assert.are.equal("alpha", _G.BisChecklistDB.source)
+    end)
+  end)
+
+  describe("/bis check with a list", function()
+    it("checks the list it is given", function()
+      local t = loadAddon()
+      t.game.names[301] = "Beta Cowl"
+      bis("check icy")
+      assert.are.same({ "no list called \"icy\". Lists: alpha, beta." }, t.printed)
+      t.printed = {}
+      bis("check beta")
+      assert.are.equal("Head: Beta Cowl: item 301: OK, Missing", t.printed[2])
+    end)
+  end)
+
+  describe("tabs", function()
+    it("has a tab for each source, in order, along the top", function()
+      local t = loadAddon()
+      bis("")
+      local alpha, beta = t.tab("Alpha"), t.tab("Beta")
+      assert.are.equal(t.mainFrame(), alpha.parent)
+      assert.are.equal(alpha.points[1][5], beta.points[1][5])
+      assert.is_true(beta.points[1][4] > alpha.points[1][4])
+    end)
+
+    it("opens on the first tab, and shows the other list when its tab is clicked", function()
+      local t = loadAddon()
+      t.addonLoaded()
+      bis("")
+      assert.is_table(t.row("Fixture Hood"))
+      assert.matches("^Alpha: Alpha BiS", t.mainFrame().fontStrings[3].text)
+      local beta = t.tab("Beta")
+      beta.scripts.OnClick(beta)
+      assert.is_nil(t.row("Fixture Hood"))
+      assert.are.equal(1, #t.rows())
+      assert.are.equal("Beta Cowl", t.rows()[1].name.text)
+      assert.matches("^Owned 0 of 1", t.header())
+      assert.is_true(t.game.requested[301])
+      assert.are.equal("beta", _G.BisChecklistDB.source)
+    end)
+
+    it("marks the selected tab", function()
+      local t = loadAddon()
+      bis("")
+      assert.are.equal("Alpha", t.tab("Alpha").text)
+      assert.matches("Beta", t.tab("Beta").text)
+      assert.is_true(t.tab("Beta").text ~= "Beta")
+      t.tab("Beta").scripts.OnClick(t.tab("Beta"))
+      assert.are.equal("Beta", t.tab("Beta").text)
+      assert.is_true(t.tab("Alpha").text ~= "Alpha")
+    end)
+
+    it("opens on the saved tab", function()
+      local t = loadAddon({ saved = { source = "beta" } })
+      t.addonLoaded()
+      bis("")
+      assert.are.equal("Beta Cowl", t.rows()[1].name.text)
+    end)
+
+    it("falls back to the first tab when the saved one is gone", function()
+      local t = loadAddon({ saved = { source = "removed" } })
+      t.addonLoaded()
+      bis("")
+      assert.are.equal("Fixture Hood", t.rows()[1].name.text)
+      assert.are.equal("alpha", _G.BisChecklistDB.source)
+    end)
+
+    it("shows the source's page, address, date and note on hover", function()
+      local t = loadAddon()
+      bis("")
+      local beta = t.tab("Beta")
+      beta.scripts.OnEnter(beta)
+      local lines = table.concat(_G.GameTooltip.lines, "\n")
+      assert.matches("Beta BiS", lines, 1, true)
+      assert.matches("https://beta.example/bis", lines, 1, true)
+      assert.matches("2026-12-02", lines, 1, true)
+      assert.matches("Beta note", lines, 1, true)
+    end)
+
+    it("adds a tooltip line for each list an item is on", function()
+      local sources = fixtureSources()
+      sources[2].list = { { slot = "neck", name = "Fixture Hood", itemID = 101, source = "Beta Boss" } }
+      local t = loadAddon({ sources = sources })
+      local tip = newWidget("ItemTooltip")
+      t.postCall(tip, { id = 101 })
+      assert.are.same({ "Best in slot (Alpha): Head", "Best in slot (Beta): Neck" }, tip.lines)
+    end)
+
+    it("shows the real lists' tabs", function()
+      local t = loadAddon({ realData = true })
+      bis("")
+      assert.is_table(t.tab("Wowhead"))
+      assert.is_table(t.tab("Icy Veins"))
+    end)
+  end)
+
+  describe("item links", function()
+    local LINK = "|cffa335ee|Hitem:101::::::::60:::::|h[Fixture Hood]|h|r"
+
+    it("shows the item's link once the game has loaded it", function()
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      t.game.quality[101] = 4
+      t.game.links[101] = LINK
+      bis("")
+      assert.are.equal(LINK, t.row("Fixture Hood").name.text)
+    end)
+
+    it("keeps the list's name until the item loads", function()
+      local t = loadAddon()
+      t.game.links[101] = LINK -- a link with no name loaded is not trusted
+      bis("")
+      assert.are.equal("Fixture Hood", t.row("Fixture Hood").name.text)
+    end)
+
+    it("shows the list's own tooltip for an item the game has not loaded", function()
+      local t = loadAddon()
+      local asked = false
+      _G.GameTooltip.SetItemByID = function() asked = true end
+      bis("")
+      local hood = t.row("Fixture Hood")
+      hood.scripts.OnEnter(hood)
+      assert.is_false(asked)
+      assert.are.equal("Fixture Hood", _G.GameTooltip.lines[1])
+      assert.are.equal("Alpha: Fixture Boss", _G.GameTooltip.lines[2])
+    end)
+
+    it("shows the game's tooltip for the item on hover, with the list's lines under it", function()
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      local shown
+      _G.GameTooltip.SetItemByID = function(_, id) shown = id end
+      bis("")
+      local hood = t.row("Fixture Hood")
+      hood.scripts.OnEnter(hood)
+      assert.are.equal(101, shown)
+      assert.are.equal(" ", _G.GameTooltip.lines[1])
+      assert.are.equal("Alpha: Fixture Boss", _G.GameTooltip.lines[2])
+    end)
+
+    it("falls back to the link when the tooltip has no SetItemByID", function()
+      local t = loadAddon()
+      local shown
+      _G.GameTooltip.SetItemByID = false -- the stub answers every method, so false stands for none
+      _G.GameTooltip.SetHyperlink = function(_, link) shown = link end
+      t.game.names[101] = "Fixture Hood"
+      t.game.links[101] = LINK
+      bis("")
+      local hood = t.row("Fixture Hood")
+      hood.scripts.OnEnter(hood)
+      assert.are.equal(LINK, shown)
+    end)
+
+    it("does not ask the game's tooltip about an ID the game turned down", function()
+      local t = loadAddon()
+      local asked = false
+      _G.GameTooltip.SetItemByID = function() asked = true end
+      bis("")
+      t.send("ITEM_DATA_LOAD_RESULT", 101, false)
+      local hood = t.row("Fixture Hood")
+      hood.scripts.OnEnter(hood)
+      assert.is_false(asked)
+      assert.are.equal("Fixture Hood", _G.GameTooltip.lines[1])
+      assert.matches("does not know this item ID", table.concat(_G.GameTooltip.lines, "\n"))
+    end)
+
+    it("puts the link in chat on shift-click", function()
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      t.game.links[101] = LINK
+      t.game.chatOpen = true
+      bis("")
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "shift"
+      hood.scripts.OnClick(hood, "LeftButton")
+      assert.are.same({ LINK }, t.game.chat)
+    end)
+
+    it("says to open a chat line when none is open", function()
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      t.game.links[101] = LINK
+      bis("")
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "shift"
+      hood.scripts.OnClick(hood, "LeftButton")
+      assert.are.same({}, t.game.chat)
+      assert.matches("open a chat line first", t.all())
+    end)
+
+    it("opens the dressing room on ctrl-click", function()
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      t.game.links[101] = LINK
+      bis("")
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "ctrl"
+      hood.scripts.OnClick(hood, "LeftButton")
+      assert.are.same({ LINK }, t.game.dressed)
+    end)
+
+    it("says so when the client has no dressing room", function()
+      local t = loadAddon()
+      _G.DressUpItemLink = nil
+      t.game.names[101] = "Fixture Hood"
+      t.game.links[101] = LINK
+      bis("")
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "ctrl"
+      hood.scripts.OnClick(hood, "LeftButton")
+      assert.matches("no dressing room", t.all())
+    end)
+
+    it("does nothing on a plain click, and says why a modified click has no link yet", function()
+      local t = loadAddon()
+      bis("")
+      local hood = t.row("Fixture Hood")
+      hood.scripts.OnClick(hood, "LeftButton")
+      assert.are.same({}, t.printed)
+      t.game.modifier = "shift"
+      hood.scripts.OnClick(hood, "LeftButton")
+      assert.matches("Fixture Hood: the game has not loaded this item", t.all())
+      local chain = t.row("Fixture Chain")
+      t.printed = {}
+      chain.scripts.OnClick(chain, "LeftButton")
+      assert.are.same({}, t.printed)
+    end)
+  end)
+
+  describe("minimap button", function()
+    local function button(t)
+      t.addonLoaded()
+      return t.minimapButton()
+    end
+
+    it("is made on the minimap once the add-on has loaded", function()
+      local t = loadAddon()
+      assert.is_nil(t.minimapButton())
+      local b = button(t)
+      assert.is_table(b)
+      assert.are.equal(_G.Minimap, b.parent)
+      assert.is_true(b.shown)
+    end)
+
+    it("opens and closes the window on click", function()
+      local t = loadAddon()
+      local b = button(t)
+      b.scripts.OnClick(b, "LeftButton")
+      assert.is_true(t.mainFrame():IsShown())
+      b.scripts.OnClick(b, "LeftButton")
+      assert.is_false(t.mainFrame():IsShown())
+    end)
+
+    it("does not open the window in combat", function()
+      local t = loadAddon()
+      local b = button(t)
+      t.game.combat = true
+      b.scripts.OnClick(b, "LeftButton")
+      assert.is_nil(t.mainFrame())
+      assert.matches("out of combat only", t.all())
+    end)
+
+    it("names the add-on and says how much of the selected list you own", function()
+      local t = loadAddon()
+      local b = button(t)
+      t.game.counts[101] = 1
+      b.scripts.OnEnter(b)
+      assert.are.equal("BiS Checklist", _G.GameTooltip.lines[1])
+      assert.are.equal("Owned 1 of 2 (Alpha)", _G.GameTooltip.lines[2])
+      t.game.combat = true
+      _G.GameTooltip.lines = {}
+      b.scripts.OnEnter(b)
+      assert.are.same({ "BiS Checklist", "Out of combat only." }, _G.GameTooltip.lines)
+    end)
+
+    it("sits at the saved angle on the minimap's edge", function()
+      local t = loadAddon({ saved = { minimap = { angle = 90 } } })
+      local b = button(t)
+      local p = b.points[#b.points]
+      assert.are.equal(_G.Minimap, p[2])
+      assert.is_true(math.abs(p[4]) < 0.001)
+      assert.are.equal(80, p[5]) -- half the minimap's 140 px, plus 10
+    end)
+
+    it("follows the cursor round the edge while dragged, and saves where it is left", function()
+      local t = loadAddon()
+      local b = button(t)
+      b.scripts.OnDragStart(b)
+      t.game.cursor = { 100, 200 } -- straight above the minimap's centre (100, 100)
+      b.scripts.OnUpdate(b)
+      assert.are.equal(90, _G.BisChecklistDB.minimap.angle)
+      t.game.cursor = { 0, 100 } -- straight left
+      b.scripts.OnUpdate(b)
+      b.scripts.OnDragStop(b)
+      assert.are.equal(180, _G.BisChecklistDB.minimap.angle)
+      assert.is_nil(b.scripts.OnUpdate)
+      local p = b.points[#b.points]
+      assert.are.equal(-80, p[4])
+    end)
+
+    it("hides and shows with /bis minimap, and the choice is saved", function()
+      local t = loadAddon()
+      local b = button(t)
+      bis("minimap")
+      assert.is_false(b.shown)
+      assert.is_true(_G.BisChecklistDB.minimap.hide)
+      assert.matches("minimap button hidden", t.all())
+      bis("minimap")
+      assert.is_true(b.shown)
+      bis("minimap hide")
+      bis("minimap hide")
+      assert.is_false(b.shown)
+      bis("minimap show")
+      assert.is_true(b.shown)
+      assert.is_false(_G.BisChecklistDB.minimap.hide)
+    end)
+
+    it("stays hidden after a reload when it was hidden", function()
+      local t = loadAddon({ saved = { minimap = { hide = true } } })
+      t.addonLoaded()
+      assert.is_nil(t.minimapButton())
+      bis("minimap")
+      assert.is_true(t.minimapButton().shown)
+    end)
+
+    it("says so when the client has no minimap", function()
+      local t = loadAddon()
+      _G.Minimap = nil
+      t.addonLoaded()
+      bis("minimap show")
+      assert.matches("no minimap", t.all())
+    end)
+  end)
+
+  describe("item icons", function()
+    local LINK = "|cffa335ee|Hitem:101::::::::60:::::|h[Fixture Hood]|h|r"
+
+    it("shows each item's icon, from its ID, before the item has loaded", function()
+      local t = loadAddon()
+      t.game.icons[101] = 135000
+      bis("")
+      assert.are.equal(135000, t.row("Fixture Hood").icon.texture)
+      assert.is_nil(t.game.names[101])
+    end)
+
+    it("shows the question mark for an entry with no item ID", function()
+      local t = loadAddon()
+      bis("")
+      assert.are.equal(134400, t.row("Fixture Chain").icon.texture)
+    end)
+
+    it("shows the question mark once the game turns the ID down", function()
+      local t = loadAddon()
+      t.game.icons[101] = 135000
+      bis("")
+      t.send("ITEM_DATA_LOAD_RESULT", 101, false)
+      assert.are.equal(134400, t.row("Fixture Hood").icon.texture)
+    end)
+
+    it("shows the question mark when the game gives no icon, or reading it fails", function()
+      local t = loadAddon()
+      bis("")
+      assert.are.equal(134400, t.row("Fixture Hood").icon.texture)
+      _G.C_Item.GetItemIconByID = function() error("icons broke") end
+      t.ns.Refresh()
+      t.ns.Refresh()
+      assert.are.equal(134400, t.row("Fixture Hood").icon.texture)
+      -- Once a session, under one label, however many items and refreshes fail.
+      local n = 0
+      for _, line in ipairs(t.printed) do
+        if line:find("error while reading item icons", 1, true) then n = n + 1 end
+      end
+      assert.are.equal(1, n)
+      assert.matches("error while reading item icons: .*icons broke", t.all())
+      assert.is_nil(t.all():find("icon of item", 1, true))
+      assert.are.equal("Fixture Hood", t.row("Fixture Hood").name.text)
+    end)
+
+    it("sits left of the name, level with it, and the row is tall enough for it", function()
+      local t = loadAddon()
+      bis("")
+      local r = t.row("Fixture Hood")
+      local icon, name = r.icon.points[1], r.name.points[1]
+      assert.are.equal(r, icon[2])
+      assert.are.equal(name[5], icon[5])
+      assert.is_true(icon[4] > r.slot.points[1][4] + r.slot.width - 1)
+      assert.is_true(name[4] >= icon[4] + r.icon.width)
+      assert.are.equal(name[4], r.source.points[1][4])
+      assert.is_true(r.icon.width >= 24 and r.icon.width <= 28)
+      assert.are.equal(r.icon.width, r.icon.height)
+      assert.is_true(r.height >= -icon[5] + r.icon.height)
+      -- The next row starts below this one's icon.
+      local list = t.rows()
+      assert.is_true(-list[2].points[1][5] >= -list[1].points[1][5] + r.height)
+    end)
+
+    it("is part of the row, so hovering and clicking it work as on the row", function()
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      t.game.links[101] = LINK
+      t.game.chatOpen = true
+      bis("")
+      local r = t.row("Fixture Hood")
+      -- A texture drawn by the row button: the button takes the mouse over it.
+      assert.are.equal(r, r.icon.owner)
+      assert.is_nil(rawget(r.icon, "scripts").OnEnter)
+      r.scripts.OnEnter(r)
+      assert.is_true(_G.GameTooltip:IsShown())
+      t.game.modifier = "shift"
+      r.scripts.OnClick(r, "LeftButton")
+      assert.are.same({ LINK }, t.game.chat)
+    end)
+  end)
+
+  describe("clicks and commands", function()
+    local LINK = "|cffa335ee|Hitem:101::::::::60:::::|h[Fixture Hood]|h|r"
+
+    it("says the client can't put links in chat when it has no ChatEdit_InsertLink", function()
+      local t = loadAddon()
+      _G.ChatEdit_InsertLink = nil
+      t.game.names[101] = "Fixture Hood"
+      t.game.links[101] = LINK
+      bis("")
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "shift"
+      hood.scripts.OnClick(hood, "LeftButton")
+      assert.matches("can't put links in chat", t.all())
+      assert.is_nil(t.all():find("open a chat line", 1, true))
+    end)
+
+    it("says an item the game turned down has no link", function()
+      local t = loadAddon()
+      bis("")
+      t.send("ITEM_DATA_LOAD_RESULT", 101, false)
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "shift"
+      hood.scripts.OnClick(hood, "LeftButton")
+      assert.matches("Fixture Hood: item ID 101 is not in the game", t.all())
+    end)
+
+    it("prints a click's error every time, as for a typed command", function()
+      local t = loadAddon()
+      bis("")
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "shift"
+      _G.IsShiftKeyDown = function() error("keys broke") end
+      hood.scripts.OnClick(hood, "LeftButton")
+      hood.scripts.OnClick(hood, "LeftButton")
+      local n = 0
+      for _, line in ipairs(t.printed) do
+        if line:find("error while clicking a row", 1, true) then n = n + 1 end
+      end
+      assert.are.equal(2, n)
+    end)
+
+    local function countLines(t, text)
+      local n = 0
+      for _, line in ipairs(t.printed) do
+        if line:find(text, 1, true) then n = n + 1 end
+      end
+      return n
+    end
+
+    it("goes back to printing automatic errors once after a row click", function()
+      local t = loadAddon()
+      bis("")
+      local hood = t.row("Fixture Hood")
+      hood.scripts.OnClick(hood, "LeftButton")
+      t.game.countError[101] = "GetItemCount broke"
+      t.printed = {}
+      t.send("BAG_UPDATE_DELAYED")
+      t.send("BAG_UPDATE_DELAYED")
+      assert.are.equal(1, countLines(t, "error while counting item 101"))
+    end)
+
+    it("says the link could not be read when reading the item's name fails", function()
+      local t = loadAddon()
+      bis("")
+      t.game.nameError[101] = "names broke"
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "shift"
+      t.printed = {}
+      hood.scripts.OnClick(hood, "LeftButton")
+      assert.matches("error while reading the name of item 101: .*names broke", t.all())
+      assert.matches("Fixture Hood: could not read its link", t.all())
+      assert.is_nil(t.all():find("has not loaded", 1, true))
+    end)
+
+    it("says when the game gives no link for a loaded item", function()
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      t.game.chatOpen = true
+      bis("")
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "shift"
+      hood.scripts.OnClick(hood, "LeftButton")
+      assert.matches("Fixture Hood: the game gives no link for this item", t.all())
+      assert.are.same({}, t.game.chat)
+    end)
+
+    it("prints a tab click's own failure every time, and the list's automatic errors once", function()
+      local t = loadAddon()
+      bis("")
+      local beta = t.tab("Beta")
+      local refresh = t.ns.Refresh
+      t.ns.Refresh = function() error("refresh broke") end
+      t.printed = {}
+      beta.scripts.OnClick(beta)
+      beta.scripts.OnClick(beta)
+      assert.are.equal(2, countLines(t, "error while switching lists: "))
+      t.ns.Refresh = refresh
+      t.game.countError[301] = "GetItemCount broke"
+      t.printed = {}
+      beta.scripts.OnClick(beta)
+      t.tab("Alpha").scripts.OnClick(t.tab("Alpha"))
+      beta.scripts.OnClick(beta)
+      assert.are.equal(1, countLines(t, "error while counting item 301"))
+    end)
+
+    it("prints a minimap click's own failure every time, and the window's automatic errors once", function()
+      local t = loadAddon()
+      t.addonLoaded()
+      local b = t.minimapButton()
+      t.game.failFont = "GameFontDisableSmall"
+      b.scripts.OnClick(b, "LeftButton")
+      b.scripts.OnClick(b, "LeftButton")
+      assert.are.equal(2, countLines(t, "error while opening the window: "))
+      t.game.failFont = nil
+      t.game.countError[101] = "GetItemCount broke"
+      t.printed = {}
+      b.scripts.OnClick(b, "LeftButton") -- opens
+      b.scripts.OnClick(b, "LeftButton") -- closes
+      b.scripts.OnClick(b, "LeftButton") -- opens again
+      assert.is_true(t.mainFrame():IsShown())
+      assert.are.equal(1, countLines(t, "error while counting item 101"))
+    end)
+
+    describe("dressing room", function()
+      local LINK2 = "|cffa335ee|Hitem:401::::::::60:::::|h[Fixture Trinket]|h|r"
+      local function trinketSources()
+        local sources = fixtureSources()
+        sources[1].list = { { slot = "trinket1", name = "Fixture Trinket", itemID = 401, source = "Boss" },
+          { slot = "head", name = "Fixture Hood", itemID = 101, source = "Fixture Boss" } }
+        return sources
+      end
+
+      it("does not offer it in a neck, ring or trinket row's tooltip", function()
+        local sources = fixtureSources()
+        local slots = { "neck", "finger1", "finger2", "trinket1", "trinket2" }
+        sources[1].list = { { slot = "head", name = "Fixture Hood", itemID = 101, source = "Fixture Boss" } }
+        for i, slot in ipairs(slots) do
+          sources[1].list[#sources[1].list + 1] =
+            { slot = slot, name = "Fixture " .. slot, itemID = 400 + i, source = "Boss" }
+        end
+        local t = loadAddon({ sources = sources })
+        bis("")
+        for _, slot in ipairs(slots) do
+          _G.GameTooltip.lines = {}
+          local row = t.row("Fixture " .. slot)
+          row.scripts.OnEnter(row)
+          local lines = table.concat(_G.GameTooltip.lines, "\n")
+          assert.matches("Shift-click: link in chat.", lines, 1, true)
+          assert.is_nil(lines:find("Ctrl-click", 1, true), slot .. " offers the dressing room")
+        end
+        _G.GameTooltip.lines = {}
+        local hood = t.row("Fixture Hood")
+        hood.scripts.OnEnter(hood)
+        assert.matches("Ctrl-click: dressing room.", table.concat(_G.GameTooltip.lines, "\n"), 1, true)
+      end)
+
+      it("says so when the dressing room can't show the item", function()
+        local t = loadAddon({ sources = trinketSources() })
+        t.game.names[401] = "Fixture Trinket"
+        t.game.links[401] = LINK2
+        _G.DressUpItemLink = function() return false end
+        bis("")
+        local trinket = t.row("Fixture Trinket")
+        t.game.modifier = "ctrl"
+        trinket.scripts.OnClick(trinket, "LeftButton")
+        assert.matches("Fixture Trinket: the dressing room can't show this item", t.all())
+        assert.is_nil(t.all():find("no dressing room", 1, true))
+      end)
+    end)
+
+    it("reports each different icon failure, with the item ID and stack for the error handler", function()
+      local t = loadAddon()
+      t.game.icons[101] = 135000
+      bis("")
+      local fail = "first broke"
+      _G.C_Item.GetItemIconByID = function() error(fail, 0) end
+      t.errors = {}
+      t.ns.Refresh()
+      t.ns.Refresh()
+      fail = "second broke"
+      t.ns.Refresh()
+      assert.are.equal(1, countLines(t, "error while reading item icons: first broke"))
+      assert.are.equal(1, countLines(t, "error while reading item icons: second broke"))
+      assert.matches("^BiS Checklist: error while reading item icons: first broke\nitem 101\n", t.errors[1])
+      assert.is_true(#t.errors[1] > #"BiS Checklist: error while reading item icons: first broke\nitem 101\n")
+    end)
+
+    it("prints usage for an unknown /bis minimap argument, and changes nothing", function()
+      local t = loadAddon()
+      t.addonLoaded()
+      local b = t.minimapButton()
+      for _, arg in ipairs({ "shwo", "help" }) do
+        t.printed = {}
+        bis("minimap " .. arg)
+        assert.matches("^commands: /bis", t.printed[1], arg)
+        assert.is_true(b.shown, arg)
+        assert.is_false(_G.BisChecklistDB.minimap.hide, arg)
+      end
+    end)
+
+    it("prints a failed link read on every click, and says the link could not be read", function()
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      _G.GetItemInfo = function() error("links broke") end
+      bis("")
+      local hood = t.row("Fixture Hood")
+      t.game.modifier = "shift"
+      t.printed = {}
+      hood.scripts.OnClick(hood, "LeftButton")
+      hood.scripts.OnClick(hood, "LeftButton")
+      local errors, said = 0, 0
+      for _, line in ipairs(t.printed) do
+        if line:find("error while reading the link of item 101", 1, true) then errors = errors + 1 end
+        if line:find("Fixture Hood: could not read its link", 1, true) then said = said + 1 end
+      end
+      assert.are.equal(2, errors)
+      assert.are.equal(2, said)
+      assert.is_nil(t.all():find("has not loaded", 1, true))
+    end)
+
+    it("names the list's item in the game's tooltip when the game names it differently", function()
+      local t = loadAddon()
+      t.game.names[101] = "Other Hood"
+      _G.GameTooltip.SetItemByID = function() end
+      bis("")
+      local hood = t.row("Fixture Hood")
+      hood.scripts.OnEnter(hood)
+      assert.are.equal("List name: Fixture Hood", _G.GameTooltip.lines[2])
+      _G.GameTooltip.lines = {}
+      t.game.names[101] = "Fixture Hood"
+      hood.scripts.OnEnter(hood)
+      assert.is_nil(table.concat(_G.GameTooltip.lines, "\n"):find("List name", 1, true))
+    end)
+
+    it("prints usage for an unknown command, and does not open the window", function()
+      local t = loadAddon()
+      bis("frobnicate")
+      assert.is_nil(t.mainFrame())
+      assert.matches("^commands: /bis", t.printed[1])
+      assert.matches("Lists: alpha, beta%.", t.printed[1])
+    end)
+
+    it("catches an error while finding the list a command names", function()
+      local t = loadAddon()
+      t.ns.Core.FindSource = function() error("find broke") end
+      assert.has_no.errors(function() bis("missing beta") end)
+      assert.matches("error while listing missing items: .*find broke", t.all())
+    end)
+
+    it("still says OK in /bis check when reading the link fails", function()
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      _G.GetItemInfo = function() error("links broke") end
+      bis("check")
+      assert.matches("Head: Fixture Hood: item 101: OK, Missing", t.all())
+      assert.matches("error while reading the link of item 101: .*links broke", t.all())
+      t.printed = {}
+      t.game.names[101] = "Other Hood"
+      bis("check")
+      assert.matches("the game calls it \"Other Hood\", Missing", t.all(), 1, true)
+    end)
+  end)
+
+  describe("minimap button, more", function()
+    it("says how many items it can't check", function()
+      local t = loadAddon()
+      t.addonLoaded()
+      local b = t.minimapButton()
+      t.game.countError[101] = "GetItemCount broke"
+      b.scripts.OnEnter(b)
+      assert.are.equal("Owned 0 of 2 (Alpha), can't check 1", _G.GameTooltip.lines[2])
+    end)
+
+    it("stops following the cursor when hidden mid-drag", function()
+      local t = loadAddon()
+      t.addonLoaded()
+      local b = t.minimapButton()
+      b.scripts.OnDragStart(b)
+      assert.is_function(b.scripts.OnUpdate)
+      bis("minimap hide")
+      assert.is_nil(b.scripts.OnUpdate)
+    end)
+
+    it("tries its setup again after a failure, with the same frame", function()
+      local t = loadAddon()
+      t.game.failButtonDrag = true
+      t.addonLoaded()
+      assert.matches("error while making the minimap button: .*no drag", t.all())
+      local made = t.count(function(f) return rawget(f, "name") == "BisChecklistMinimapButton" end)
+      assert.are.equal(1, made)
+      local b
+      for _, f in ipairs(t.frames) do
+        if rawget(f, "name") == "BisChecklistMinimapButton" then b = f end
+      end
+      b.RegisterForDrag = function(self, button) self.drag = button end
+      bis("minimap show")
+      assert.matches("minimap button shown", t.all())
+      assert.is_function(b.scripts.OnClick)
+      assert.are.equal(1, t.count(function(f) return rawget(f, "name") == "BisChecklistMinimapButton" end))
+    end)
+  end)
+
+  describe("saved settings", function()
+    -- The game sets BisChecklistDB after the add-on's files have run, then fires ADDON_LOADED.
+    it("reads what the game saved when the add-on has loaded", function()
+      local t = loadAddon()
+      local saved = { source = "beta", minimap = { angle = 90 } }
+      _G.BisChecklistDB = saved
+      t.addonLoaded()
+      assert.are.equal(saved, _G.BisChecklistDB)
+      bis("")
+      assert.are.equal("Beta Cowl", t.rows()[1].name.text)
+      local p = t.minimapButton().points[#t.minimapButton().points]
+      assert.are.equal(80, p[5])
     end)
   end)
 

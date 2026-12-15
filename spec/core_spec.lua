@@ -138,8 +138,8 @@ describe("Core.IndexByItemID and Core.TooltipLine", function()
 
   it("builds a tooltip line naming the slot", function()
     local index = Core.IndexByItemID(sampleList())
-    assert.are.equal("Best in slot: Head", Core.TooltipLine(index[101]))
-    assert.are.equal("Best in slot: Ring 1", Core.TooltipLine(index[201]))
+    assert.are.equal("Best in slot (Src): Head", Core.TooltipLine(index[101], "Src"))
+    assert.are.equal("Best in slot (Src): Ring 1", Core.TooltipLine(index[201], "Src"))
   end)
 
   it("names every slot when one item fills two", function()
@@ -148,11 +148,17 @@ describe("Core.IndexByItemID and Core.TooltipLine", function()
       { slot = "trinket2", name = "T", itemID = 5, source = "x" },
     }
     local index = Core.IndexByItemID(list)
-    assert.are.equal("Best in slot: Trinket 1, Trinket 2", Core.TooltipLine(index[5]))
+    assert.are.equal("Best in slot (Src): Trinket 1, Trinket 2", Core.TooltipLine(index[5], "Src"))
   end)
 
   it("returns nil for no entry", function()
-    assert.is_nil(Core.TooltipLine(nil))
+    assert.is_nil(Core.TooltipLine(nil, "Src"))
+  end)
+
+  it("needs a source name", function()
+    local index = Core.IndexByItemID(sampleList())
+    assert.has_error(function() Core.TooltipLine(index[101]) end)
+    assert.has_error(function() Core.TooltipLine(index[101], "") end)
   end)
 end)
 
@@ -188,7 +194,7 @@ describe("Core has no WoW globals", function()
   it("loads in a bare environment", function()
     local chunk = assert(loadfile("BisChecklist/Core.lua"))
     local env = { pairs = pairs, ipairs = ipairs, type = type, table = table,
-                  string = string, tostring = tostring, setmetatable = setmetatable }
+                  string = string, tostring = tostring, setmetatable = setmetatable, error = error }
     setmetatable(env, { __index = function(_, k) error("Core read global " .. tostring(k), 2) end })
     if setfenv then setfenv(chunk, env) else chunk = assert(load(string.dump(chunk), "Core", "b", env)) end
     local mod = chunk()
@@ -205,7 +211,7 @@ describe("Core has no WoW globals", function()
     mod.Rows(clean, nil)
     mod.Rows(clean, snap)
     mod.ItemIDs(clean)
-    mod.TooltipLine(mod.IndexByItemID(clean)[2])
+    mod.TooltipLine(mod.IndexByItemID(clean)[2], "Src")
     mod.Validate(list)
   end)
 end)
@@ -291,5 +297,201 @@ describe("Core.Validate item IDs", function()
     local problems = Core.Validate({ "oops", 42 })
     assert.are.equal(2, #problems)
     assert.matches("not a table", problems[1])
+  end)
+end)
+
+-- Two small sources for the source helpers.
+local function sampleSources()
+  return {
+    { key = "wowhead", name = "Wowhead", page = "Raid BiS", url = "https://www.example.com/bis",
+      retrieved = "2026-12-14", list = sampleList() },
+    { key = "icyveins", name = "Icy Veins", page = "Pre-Raid BiS", url = "https://www.example.org/bis",
+      retrieved = "2026-12-12", note = "Pre-raid", list = sampleList() },
+  }
+end
+
+describe("Core.TooltipLine with a source name", function()
+  it("names the source", function()
+    local index = Core.IndexByItemID(sampleList())
+    assert.are.equal("Best in slot (Wowhead): Head", Core.TooltipLine(index[101], "Wowhead"))
+  end)
+end)
+
+describe("Core.FindSource", function()
+  local sources = sampleSources()
+
+  it("finds a source by key or name, in any case and spacing", function()
+    for _, text in ipairs({ "wowhead", "WowHead", "icyveins", "Icy Veins", "icy-veins", " ICY VEINS " }) do
+      assert.is_table(Core.FindSource(sources, text), text)
+    end
+    assert.are.equal("icyveins", Core.FindSource(sources, "Icy Veins").key)
+  end)
+
+  it("finds a source by the start of its key or name", function()
+    assert.are.equal("icyveins", Core.FindSource(sources, "icy").key)
+    assert.are.equal("wowhead", Core.FindSource(sources, "w").key)
+  end)
+
+  it("finds nothing for an unknown, empty or ambiguous name", function()
+    assert.is_nil(Core.FindSource(sources, "mobalytics"))
+    assert.is_nil(Core.FindSource(sources, ""))
+    assert.is_nil(Core.FindSource(sources, nil))
+    local both = { { key = "abc", name = "Abc" }, { key = "abd", name = "Abd" } }
+    assert.is_nil(Core.FindSource(both, "ab"))
+    assert.are.equal("abc", Core.FindSource(both, "abc").key)
+  end)
+
+  it("lists the keys in tab order", function()
+    assert.are.equal("wowhead, icyveins", Core.SourceKeys(sources))
+  end)
+end)
+
+describe("Core.ValidateSources", function()
+  it("accepts good sources", function()
+    assert.are.same({}, Core.ValidateSources(sampleSources()))
+  end)
+
+  it("needs at least one source", function()
+    assert.are.same({ "sources: none" }, Core.ValidateSources({}))
+    assert.are.same({ "sources: none" }, Core.ValidateSources(nil))
+  end)
+
+  it("reports each bad field", function()
+    local s = sampleSources()
+    s[1].key = "Wow Head"
+    s[2].key = "icyveins"
+    s[2].name = ""
+    s[2].page = nil
+    s[2].url = "http://insecure.example/bis"
+    s[2].retrieved = "14/12/2026"
+    local problems = table.concat(Core.ValidateSources(s), "\n")
+    assert.matches("source 1: key must be lower%-case letters and digits", problems)
+    assert.matches("source icyveins: no name", problems)
+    assert.matches("source icyveins: no page name", problems)
+    assert.matches("source icyveins: url must be an https:// address", problems)
+    assert.matches("source icyveins: retrieved must be a date, YYYY%-MM%-DD", problems)
+  end)
+
+  it("rejects \"|\" in a list's names, sources and TODOs, and in a source's name, page and note", function()
+    local s = sampleSources()
+    s[1].list[1].name = "Hood|r"
+    s[1].list[2].todo = "a|cffff0000b"
+    s[1].list[3].source = "Boss||B"
+    s[2].page = "Pre|Raid"
+    s[2].note = "x|y"
+    s[2].url = "https://www.example.org/a|b"
+    local problems = table.concat(Core.ValidateSources(s), "\n")
+    assert.matches("source wowhead: entry 1: name contains \"|\"", problems, 1, true)
+    assert.matches("source wowhead: entry 2: todo contains \"|\"", problems, 1, true)
+    assert.matches("source wowhead: entry 3: source contains \"|\"", problems, 1, true)
+    assert.matches("source icyveins: page contains \"|\"", problems, 1, true)
+    assert.matches("source icyveins: note contains \"|\"", problems, 1, true)
+    assert.matches("source icyveins: url contains \"|\"", problems, 1, true)
+  end)
+
+  it("reports duplicate keys", function()
+    local s = sampleSources()
+    s[2].key = "wowhead"
+    assert.matches("duplicate key wowhead", Core.ValidateSources(s)[1])
+  end)
+
+  it("allows a missing url only with a note saying why", function()
+    local s = sampleSources()
+    s[2].url = nil
+    assert.are.same({}, Core.ValidateSources(s))
+    s[2].note = nil
+    assert.matches("no url, and no note saying why", Core.ValidateSources(s)[1])
+  end)
+
+  it("checks each list and names its source", function()
+    local s = sampleSources()
+    s[2].list = { { slot = "nowhere", name = "X", itemID = 1, source = "Y" } }
+    assert.are.same({ "source icyveins: entry 1: unknown slot nowhere" }, Core.ValidateSources(s))
+    s[2].list = {}
+    assert.are.same({ "source icyveins: no list" }, Core.ValidateSources(s))
+  end)
+end)
+
+describe("Core.Settings", function()
+  local sources = sampleSources()
+
+  it("fills in defaults on a first login", function()
+    local s = Core.Settings(nil, sources)
+    assert.are.equal("wowhead", s.source)
+    assert.is_false(s.minimap.hide)
+    assert.are.equal(Core.DEFAULT_MINIMAP_ANGLE, s.minimap.angle)
+    assert.are.equal(Core.WINDOW.width, s.window.width)
+    assert.are.equal(Core.WINDOW.height, s.window.height)
+  end)
+
+  it("keeps good saved values, in the same table", function()
+    local saved = { source = "icyveins", minimap = { hide = true, angle = 30 }, window = { width = 800, height = 600 } }
+    local s = Core.Settings(saved, sources)
+    assert.are.equal(saved, s)
+    assert.are.same({ source = "icyveins", minimap = { hide = true, angle = 30 },
+      window = { width = 800, height = 600 } }, s)
+  end)
+
+  it("replaces bad saved values", function()
+    local s = Core.Settings({ source = "gone", minimap = { hide = "yes", angle = 0 / 0 }, window = "big" }, sources)
+    assert.are.equal("wowhead", s.source)
+    assert.is_false(s.minimap.hide)
+    assert.are.equal(Core.DEFAULT_MINIMAP_ANGLE, s.minimap.angle)
+    assert.are.equal(Core.WINDOW.width, s.window.width)
+    local endless = Core.Settings({ minimap = { angle = math.huge } }, sources)
+    assert.are.equal(Core.DEFAULT_MINIMAP_ANGLE, endless.minimap.angle)
+    assert.are.equal("wowhead", Core.Settings("junk", sources).source)
+  end)
+
+  it("keeps the angle in [0, 360)", function()
+    assert.are.equal(350, Core.Settings({ minimap = { angle = -10 } }, sources).minimap.angle)
+    assert.are.equal(0, Core.Settings({ minimap = { angle = 720 } }, sources).minimap.angle)
+  end)
+end)
+
+describe("Core.WindowSize", function()
+  it("keeps a size within the bounds", function()
+    local w = Core.WINDOW
+    assert.are.same({ w.minWidth, w.minHeight }, { Core.WindowSize(10, 10) })
+    assert.are.same({ w.maxWidth, w.maxHeight }, { Core.WindowSize(1e6, 1e6) })
+    assert.are.same({ 800, 600 }, { Core.WindowSize(800, 600) })
+    assert.are.same({ w.width, w.height }, { Core.WindowSize(nil, "tall") })
+  end)
+
+  it("is a bit wider than the first window (590 px)", function()
+    assert.is_true(Core.WINDOW.width > 590)
+  end)
+end)
+
+describe("Core.StackRows", function()
+  it("stacks rows one under the other with a gap", function()
+    local tops, total = Core.StackRows({ 30, 50, 20 }, 4)
+    assert.are.same({ 0, 34, 88 }, tops)
+    assert.are.equal(108, total)
+  end)
+
+  it("is empty for no rows", function()
+    local tops, total = Core.StackRows({}, 4)
+    assert.are.same({}, tops)
+    assert.are.equal(0, total)
+  end)
+end)
+
+describe("minimap angles", function()
+  local function near(a, b) return math.abs(a - b) < 1e-9 end
+
+  it("measures the angle counter-clockwise from the right", function()
+    assert.are.equal(0, Core.AngleOf(10, 0))
+    assert.are.equal(90, Core.AngleOf(0, 10))
+    assert.are.equal(180, Core.AngleOf(-10, 0))
+    assert.are.equal(270, Core.AngleOf(0, -10))
+    assert.are.equal(Core.DEFAULT_MINIMAP_ANGLE, Core.AngleOf(0, 0))
+  end)
+
+  it("turns an angle and a radius back into an offset", function()
+    local x, y = Core.MinimapOffset(90, 80)
+    assert.is_true(near(x, 0) and near(y, 80))
+    x, y = Core.MinimapOffset(Core.AngleOf(-3, 4), 5)
+    assert.is_true(near(x, -3) and near(y, 4))
   end)
 end)

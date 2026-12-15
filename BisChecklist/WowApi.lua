@@ -17,6 +17,18 @@
 --                        them fire with a number and a boolean). That the boolean is false for an ID the server
 --                        does not know is Blizzard's docs only.
 --   C_Timer.After        exists in game
+--   C_Item.GetItemIconByID  verified in game by ForeverAPI's probe (returns a file ID). The GetItemIcon and
+--                        GetItemInfoInstant globals are missing on Forever (C_Item.GetItemInfoInstant is in game);
+--                        they stay as fallbacks for other clients only
+--   ChatFrameUtil.InsertLink  in game; ChatEdit_InsertLink is the deprecated shim for it, kept as a fallback
+--   C_Item.GetItemInfo  verified in game by ForeverAPI's probe. The GetItemInfo global is missing on Forever; it
+--                        stays as a fallback for other clients only
+--   DressUpItemLink      exists in game (ForeverAPI, undocumented); that it returns false for an item it can't
+--                        show (a neck, a ring, a trinket) is Blizzard's code only
+--   IsShiftKeyDown, IsControlKeyDown, GetCursorPosition  verified in game by ForeverAPI's probe
+--   GameTooltip:SetItemByID / SetHyperlink  unverified in game: Blizzard's docs and modern clients only. Each is
+--                        checked or guarded
+--   (ForeverAPI: github.com/zmarotrix/ForeverAPI, MIT, docs/api.json, read 2026-12-14)
 --   scriptErrors         CVar, 0 by default: Lua errors are hidden from the player, hence Api.Report
 
 local _, ns = ...
@@ -44,7 +56,7 @@ end
 
 -- Adds the stack to an error, using the game's debugstack when it has one. Guarded, because a failure
 -- inside an xpcall message handler would replace the original error.
-local function withStack(err)
+function Api.WithStack(err)
   local ok, stack = pcall(function()
     if debugstack then return debugstack(2) end
     return debug and debug.traceback and debug.traceback("", 2)
@@ -83,14 +95,15 @@ end
 
 local function run(what, once, fn, ...)
   local args, n = { ... }, select("#", ...)
-  local ok, err = xpcall(function() return fn(unpack(args, 1, n)) end, withStack)
+  local ok, err = xpcall(function() return fn(unpack(args, 1, n)) end, Api.WithStack)
   if ok then return true end
   Api.Report(what, err, once)
   return false
 end
 
 -- Runs fn(...) and returns true, or reports the error and returns false. For what the player asked for (a slash
--- command): every failure is printed.
+-- command, a click): its own failure is printed every time. Guarded work under it that uses GuardOnce still prints
+-- each error once.
 function Api.Guard(what, fn, ...)
   return run(what, false, fn, ...)
 end
@@ -124,7 +137,7 @@ function Api.Snapshot(itemIDs)
       local withBank = C_Item.GetItemCount(id, true) or 0
       snap.bags[id] = math.max(carried - (snap.equipped[id] or 0), 0)
       snap.bank[id] = math.max(withBank - carried, 0)
-    end, withStack)
+    end, Api.WithStack)
     if not ok then
       snap.bags[id], snap.bank[id] = nil, nil
       snap.failed[id] = err
@@ -167,9 +180,87 @@ end
 function Api.ItemName(id)
   if not (C_Item and C_Item.GetItemNameByID) then return nil end
   local name = C_Item.GetItemNameByID(id)
+  if issecretvalue and issecretvalue(name) then return nil end
   if type(name) ~= "string" or name == "" then return nil end
   local quality = C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(id)
+  if issecretvalue and issecretvalue(quality) then quality = nil end
   return name, type(quality) == "number" and quality or nil
+end
+
+-- The item's link ("|cff...|Hitem:...|h[Name]|h|r", in its quality colour), or nil when the client has not loaded the
+-- item. From GetItemInfo's second value: C_Item.GetItemInfo where the client has it, else the old global. (The
+-- client's C_Item.GetItemLink takes an item location, a bag or equipment slot, not an item ID.)
+function Api.ItemLink(id)
+  local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  if not getInfo then return nil end
+  local _, link = getInfo(id)
+  if issecretvalue and issecretvalue(link) then return nil end
+  if type(link) ~= "string" or not link:find("|H", 1, true) then return nil end
+  return link
+end
+
+-- The item's icon (a file ID or a texture path), or nil. It needs only the item ID, not the item loaded:
+-- C_Item.GetItemIconByID (verified on Forever), else, on other clients, the old GetItemIcon, else the fifth value of
+-- GetItemInfoInstant.
+function Api.ItemIcon(id)
+  local icon
+  if C_Item and C_Item.GetItemIconByID then
+    icon = C_Item.GetItemIconByID(id)
+  elseif GetItemIcon then
+    icon = GetItemIcon(id)
+  else
+    local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+    if instant then icon = select(5, instant(id)) end
+  end
+  if issecretvalue and issecretvalue(icon) then return nil end
+  if type(icon) == "number" or (type(icon) == "string" and icon ~= "") then return icon end
+  return nil
+end
+
+-- Fills a tooltip with the game's own tooltip for an item: by ID, or from its link on a client without
+-- SetItemByID. Returns false when neither is possible.
+function Api.SetTooltipItem(tooltip, id, link)
+  if tooltip.SetItemByID then
+    tooltip:SetItemByID(id)
+    return true
+  end
+  if link and tooltip.SetHyperlink then
+    tooltip:SetHyperlink(link)
+    return true
+  end
+  return false
+end
+
+-- What InsertChatLink returns second when the client has no way to put a link in chat.
+Api.NO_API = "no api"
+
+-- Puts a link in the chat line being typed, with ChatFrameUtil.InsertLink, or the older ChatEdit_InsertLink (a
+-- deprecated shim for it) when the client lacks that. Returns true, or false and Api.NO_API when the client has
+-- neither, or false alone when there is no chat line open to take it.
+function Api.InsertChatLink(link)
+  local insert = ChatFrameUtil and ChatFrameUtil.InsertLink or ChatEdit_InsertLink
+  if not insert then return false, Api.NO_API end
+  return insert(link) and true or false
+end
+
+-- Shows an item on the character in the dressing room. Returns true, or false and Api.NO_API when the client has
+-- no dressing room, or false alone when the dressing room can't show the item (a neck, a ring or a trinket:
+-- DressUpItemLink returns false for those).
+function Api.DressUp(link)
+  if not DressUpItemLink then return false, Api.NO_API end
+  return DressUpItemLink(link) ~= false
+end
+
+-- "shift" or "ctrl" when that key is held (shift first), or nil.
+function Api.Modifier()
+  if IsShiftKeyDown and IsShiftKeyDown() then return "shift" end
+  if IsControlKeyDown and IsControlKeyDown() then return "ctrl" end
+  return nil
+end
+
+-- The cursor's position in screen pixels, unscaled.
+function Api.Cursor()
+  return GetCursorPosition()
 end
 
 -- Asks the client to load an item it has not loaded yet.
