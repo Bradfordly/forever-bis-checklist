@@ -112,9 +112,10 @@ local Data = {
       --   Method, Phase 1 raid loot and Tier 1 sets pages (method.gg/wow-forever/...)
       --   Conquest Capped, Hyjal Summit loot and tier tokens guides (conquestcapped.com/guides/wow-forever/...)
       --   MythicSim, Affliction Warlock BiS (mythicsim.com/wow-forever/bis/affliction-warlock)
-      -- On 2026-12-14 the IDs of King's Covenant (278495) and Warden's Signet of Brilliance (275982) were filled in
-      -- from Wowhead's page (the Wowhead tab), and Demonheart Gloves' 280888 confirmed there; all three were checked
-      -- against the Forever item database (db.icy-veins.com/wow-forever/items/<id>). Their sources are Wowhead's too.
+      -- On 2026-12-14 the IDs of King's Covenant (278495), Warden's Signet of Brilliance (275982) and Weakness
+      -- Analyzer (272438) were filled in from Wowhead's page (the Wowhead tab), and Demonheart Gloves' 280888
+      -- confirmed there; all four were checked against the Forever item database
+      -- (db.icy-veins.com/wow-forever/items/<id>). The neck's and the signet's sources are Wowhead's too.
       key = "mobalytics",
       name = "Mobalytics",
       page = "Affliction raid list (preview)",
@@ -153,9 +154,8 @@ local Data = {
           source = "The Watchers, Exalted" },
         { slot = "trinket1", name = "Royal Seal of Eldre'Thalas", itemID = 18467,
           source = "Quest \"Harnessing Shadows\" (Dire Maul), Warlock version" },
-        { slot = "trinket2", name = "Weakness Analyzer", itemID = nil,
-          source = "Pix Xizzix, 125 Tarnished Undermine Real",
-          todo = "Item ID unknown: not on Method, Conquest Capped or MythicSim (2026-12-13)" },
+        { slot = "trinket2", name = "Weakness Analyzer", itemID = 272438,
+          source = "Pix Xizzix, 125 Tarnished Undermine Real" },
         { slot = "mainhand", name = "Ironbark Staff", itemID = 20220,
           source = "Arathi Basin reputation (The Defilers, Horde)",
           todo = "Source per MythicSim only; unconfirmed for Forever" },
