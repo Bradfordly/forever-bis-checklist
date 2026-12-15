@@ -7,7 +7,8 @@ local GLOBALS = {
   "CreateFrame", "UIParent", "UISpecialFrames", "SlashCmdList", "GameTooltip", "SLASH_BISCHECKLIST1",
   "SLASH_BISCHECKLIST2", "GetInventoryItemID", "C_Item", "C_Timer", "InCombatLockdown", "TooltipDataProcessor",
   "Enum", "geterrorhandler", "GameFontHighlightSmall", "GetItemInfo", "IsShiftKeyDown", "IsControlKeyDown",
-  "ChatEdit_InsertLink", "DressUpItemLink", "GetCursorPosition", "Minimap", "BisChecklistDB",
+  "ChatEdit_InsertLink", "DressUpItemLink", "GetCursorPosition", "Minimap", "BisChecklistDB", "GetItemIcon",
+  "GetItemInfoInstant",
 }
 
 local FIXTURE = {
@@ -68,6 +69,7 @@ local function newWidget(name, game)
   function w:GetHeight() return self.height end
   function w:SetSize(width, height) self.width, self.height = width, height end
   function w:SetFontString(fs) self.fontString = fs end
+  function w:SetTexture(texture) self.texture = texture end
   -- Wrapped text: 12 px a line, a line holding width / 6 letters (escape sequences counted too).
   function w:GetStringHeight()
     local text = self.text or ""
@@ -96,7 +98,7 @@ local function newWidget(name, game)
   end
   w.CreateTexture = function()
     local tex = newWidget(nil, game)
-    tex.isTexture = true
+    tex.isTexture, tex.owner = true, w
     return tex
   end
   return setmetatable(w, { __index = function() return noop end })
@@ -118,7 +120,7 @@ local function loadAddon(opts)
   local t = {
     game = { combat = false, inventoryCalls = 0, names = {}, quality = {}, counts = {}, requested = {},
       countError = {}, nameError = {}, requestError = {}, nameCalls = {}, links = {}, chat = {}, dressed = {},
-      cursor = { 0, 0 } },
+      icons = {}, cursor = { 0, 0 } },
     printed = {}, frames = {}, ns = {}, errors = {},
   }
   local game = t.game
@@ -157,6 +159,7 @@ local function loadAddon(opts)
       return game.names[id]
     end,
     GetItemQualityByID = function(id) return game.quality[id] end,
+    GetItemIconByID = function(id) return game.icons[id] end,
     IsItemDataCachedByID = function(id) return game.names[id] ~= nil end,
     RequestLoadItemDataByID = function(id)
       if game.requestError[id] then error(game.requestError[id]) end
@@ -1600,6 +1603,78 @@ describe("UI", function()
       t.addonLoaded()
       bis("minimap show")
       assert.matches("no minimap", t.all())
+    end)
+  end)
+
+  describe("item icons", function()
+    local LINK = "|cffa335ee|Hitem:101::::::::60:::::|h[Fixture Hood]|h|r"
+
+    it("shows each item's icon, from its ID, before the item has loaded", function()
+      local t = loadAddon()
+      t.game.icons[101] = 135000
+      bis("")
+      assert.are.equal(135000, t.row("Fixture Hood").icon.texture)
+      assert.is_nil(t.game.names[101])
+    end)
+
+    it("shows the question mark for an entry with no item ID", function()
+      local t = loadAddon()
+      bis("")
+      assert.are.equal(134400, t.row("Fixture Chain").icon.texture)
+    end)
+
+    it("shows the question mark once the game turns the ID down", function()
+      local t = loadAddon()
+      t.game.icons[101] = 135000
+      bis("")
+      t.send("ITEM_DATA_LOAD_RESULT", 101, false)
+      assert.are.equal(134400, t.row("Fixture Hood").icon.texture)
+    end)
+
+    it("shows the question mark when the game gives no icon, or reading it fails", function()
+      local t = loadAddon()
+      bis("")
+      assert.are.equal(134400, t.row("Fixture Hood").icon.texture)
+      _G.C_Item.GetItemIconByID = function() error("icons broke") end
+      t.ns.Refresh()
+      assert.are.equal(134400, t.row("Fixture Hood").icon.texture)
+      assert.matches("error while reading the icon of item 101: .*icons broke", t.all())
+      assert.are.equal("Fixture Hood", t.row("Fixture Hood").name.text)
+    end)
+
+    it("sits left of the name, level with it, and the row is tall enough for it", function()
+      local t = loadAddon()
+      bis("")
+      local r = t.row("Fixture Hood")
+      local icon, name = r.icon.points[1], r.name.points[1]
+      assert.are.equal(r, icon[2])
+      assert.are.equal(name[5], icon[5])
+      assert.is_true(icon[4] > r.slot.points[1][4] + r.slot.width - 1)
+      assert.is_true(name[4] >= icon[4] + r.icon.width)
+      assert.are.equal(name[4], r.source.points[1][4])
+      assert.is_true(r.icon.width >= 24 and r.icon.width <= 28)
+      assert.are.equal(r.icon.width, r.icon.height)
+      assert.is_true(r.height >= -icon[5] + r.icon.height)
+      -- The next row starts below this one's icon.
+      local list = t.rows()
+      assert.is_true(-list[2].points[1][5] >= -list[1].points[1][5] + r.height)
+    end)
+
+    it("is part of the row, so hovering and clicking it work as on the row", function()
+      local t = loadAddon()
+      t.game.names[101] = "Fixture Hood"
+      t.game.links[101] = LINK
+      t.game.chatOpen = true
+      bis("")
+      local r = t.row("Fixture Hood")
+      -- A texture drawn by the row button: the button takes the mouse over it.
+      assert.are.equal(r, r.icon.owner)
+      assert.is_nil(rawget(r.icon, "scripts").OnEnter)
+      r.scripts.OnEnter(r)
+      assert.is_true(_G.GameTooltip:IsShown())
+      t.game.modifier = "shift"
+      r.scripts.OnClick(r, "LeftButton")
+      assert.are.same({ LINK }, t.game.chat)
     end)
   end)
 

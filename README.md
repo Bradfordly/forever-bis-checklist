@@ -108,14 +108,17 @@ load on Classic Era clients.
 - Anything else after `/bis` prints the list of commands and lists.
 
 The window has a tab per list along the top; hover over a tab to see its page, address and date. The title and
-the line under the summary name the selected list's site and page. The selected tab is saved. Each row is one block: the slot and the item on the first line with its status at the right, then where
-the item comes from and any TODO, wrapped to the window's width, and a faint line before the next slot. Drag the
-bottom right corner to resize the window (its size is saved), and scroll the list with the mouse wheel or the scroll
-bar.
+the line under the summary name the selected list's site and page. The selected tab is saved.
 
-Hover over a row for the game's own tooltip for the item, with the list's source, TODO and item ID under it.
-Shift-click a row to put the item's link in the chat line you are typing; ctrl-click it to see it in the dressing
-room.
+Each row is one block: the slot, the item's icon and the item on the first line with its status at the right, then
+where the item comes from and any TODO under the name, wrapped to the window's width, and a faint line before the
+next slot. The icon needs only the item ID, so it shows before the item has loaded; an entry with no item ID, or one
+the game turned down, shows a question mark. Drag the bottom right corner to resize the window (its size is saved),
+and scroll the list with the mouse wheel or the scroll bar.
+
+Hover over a row or its icon for the game's own tooltip for the item, with the list's source, TODO and item ID under
+it. Shift-click a row or its icon to put the item's link in the chat line you are typing; ctrl-click it to see it in
+the dressing room.
 
 The minimap button's tooltip says how many items of the selected list you own, and how many it can't check when
 the game could not give their counts. Drag the button to move it round the
@@ -161,7 +164,9 @@ replaces that. Nothing added since has been checked in game. These assumptions i
 - The item link comes from `C_Item.GetItemInfo` (or the older `GetItemInfo`), whose second value is the link. The
   client's `C_Item.GetItemLink` takes an item location (a bag or equipment slot), not an item ID, so it is not used.
 - `GameTooltip:SetItemByID` (with `SetHyperlink` as a fallback), `ChatEdit_InsertLink`, `DressUpItemLink`,
-  `IsShiftKeyDown`, `IsControlKeyDown` and `GetCursorPosition` behave as on modern clients. Each is checked or
+  `IsShiftKeyDown`, `IsControlKeyDown`, `GetCursorPosition` and the icon lookup (`C_Item.GetItemIconByID`, else
+  `GetItemIcon`, else the fifth value of `GetItemInfoInstant`; a question mark when none gives one) behave as on
+  modern clients. Each is checked or
   guarded. Without `SetItemByID` and `SetHyperlink` a row shows the add-on's own tooltip; without
   `ChatEdit_InsertLink` or `DressUpItemLink`, shift- or ctrl-click says the client can't do it. Without
   `IsShiftKeyDown` and `IsControlKeyDown` every click counts as a plain click, which does nothing, and nothing is

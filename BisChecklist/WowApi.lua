@@ -18,7 +18,8 @@
 --                        does not know is Blizzard's docs only.
 --   C_Timer.After        exists in game
 --   C_Item.GetItemInfo / GetItemInfo, GameTooltip:SetItemByID / SetHyperlink, ChatEdit_InsertLink,
---   DressUpItemLink, IsShiftKeyDown, IsControlKeyDown, GetCursorPosition
+--   DressUpItemLink, IsShiftKeyDown, IsControlKeyDown, GetCursorPosition, C_Item.GetItemIconByID /
+--   GetItemIcon / GetItemInfoInstant
 --                        unverified in game: Blizzard's docs and modern clients only. Each is checked or guarded
 --   scriptErrors         CVar, 0 by default: Lua errors are hidden from the player, hence Api.Report
 
@@ -187,6 +188,23 @@ function Api.ItemLink(id)
   if issecretvalue and issecretvalue(link) then return nil end
   if type(link) ~= "string" or not link:find("|H", 1, true) then return nil end
   return link
+end
+
+-- The item's icon (a file ID or a texture path), or nil. It needs only the item ID, not the item loaded:
+-- C_Item.GetItemIconByID, else the old GetItemIcon, else the fifth value of GetItemInfoInstant.
+function Api.ItemIcon(id)
+  local icon
+  if C_Item and C_Item.GetItemIconByID then
+    icon = C_Item.GetItemIconByID(id)
+  elseif GetItemIcon then
+    icon = GetItemIcon(id)
+  else
+    local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+    if instant then icon = select(5, instant(id)) end
+  end
+  if issecretvalue and issecretvalue(icon) then return nil end
+  if type(icon) == "number" or (type(icon) == "string" and icon ~= "") then return icon end
+  return nil
 end
 
 -- Fills a tooltip with the game's own tooltip for an item: by ID, or from its link on a client without

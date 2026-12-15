@@ -26,7 +26,9 @@ local LIST_TOP, LIST_BOTTOM = -104, 26 -- the scrolling list, under the page lin
 -- resize grip
 -- Row layout, from the row's top left. A row is one block: the slot label level with the item name, the source and
 -- the TODO under the name, then a divider and a gap before the next slot.
-local SLOT_X, NAME_X = 4, 92
+local SLOT_X, ICON_X, ICON_SIZE = 4, 92, 26 -- the item's icon sits left of its name
+local NAME_X = ICON_X + ICON_SIZE + 6 -- the name, and the source and TODO under it
+local UNKNOWN_ICON = 134400 -- the question mark, for an entry with no item ID or one the game turned down
 local STATUS_WIDTH = 110
 local ROW_PAD_TOP, ROW_PAD_BOTTOM, LINE_GAP, ROW_GAP = 5, 6, 2, 4
 local LINE_HEIGHT = 12 -- a line of small text, when the game cannot say how tall a text is
@@ -412,7 +414,7 @@ local function buildRow(parent, parts)
   local function left(fs) fs:SetJustifyH("LEFT") end
   text("slot", "GameFontNormalSmall", function(fs)
     left(fs)
-    fs:SetWidth(NAME_X - SLOT_X - 4)
+    fs:SetWidth(ICON_X - SLOT_X - 4)
   end)
   text("name", "GameFontHighlightSmall", function(fs)
     left(fs)
@@ -431,6 +433,14 @@ local function buildRow(parent, parts)
     left(fs)
     fs:SetWordWrap(true)
   end)
+  if not parts.icon then
+    -- Drawn by the row button, so hovering or clicking the icon is hovering or clicking the row: same tooltip, same
+    -- shift- and ctrl-click.
+    local icon = r:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(ICON_SIZE, ICON_SIZE)
+    icon:SetPoint("TOPLEFT", r, "TOPLEFT", ICON_X, -ROW_PAD_TOP)
+    parts.icon = icon
+  end
   if not parts.divider then
     -- A faint line along the row's foot, so each slot reads as its own block. Optional.
     pcall(function()
@@ -443,6 +453,7 @@ local function buildRow(parent, parts)
     parts.divider = true
   end
   r.slot, r.name, r.status, r.source, r.todo = parts.slot, parts.name, parts.status, parts.source, parts.todo
+  r.icon = parts.icon
   return r
 end
 
@@ -474,7 +485,8 @@ local function layoutRow(r, width)
       fs:Hide()
     end
   end
-  local height = -y + ROW_PAD_BOTTOM
+  -- At least as tall as the icon, with the same room below it as below the text.
+  local height = math.max(-y, ROW_PAD_TOP + ICON_SIZE) + ROW_PAD_BOTTOM
   r:SetHeight(height)
   return height
 end
@@ -511,10 +523,21 @@ local function layoutRows(count)
   end)
 end
 
--- Fills in what needs no game data: the slot, the list's name, the source and the TODO.
+-- The item's icon, or the question mark for an entry with no item ID, one the game turned down, or one whose icon
+-- the game can't give. The icon comes from the item ID alone, so it shows before the item has loaded.
+local function iconFor(e)
+  local id = e.itemID
+  if type(id) ~= "number" or notInGame[id] then return UNKNOWN_ICON end
+  local icon
+  guard("reading the icon of item " .. id, function() icon = Api.ItemIcon(id) end)
+  return icon or UNKNOWN_ICON
+end
+
+-- Fills in the slot, the list's name, the icon, the source and the TODO: what shows before any other game data.
 local function fillStatic(r, row)
   local e = row.entry
   r.entry = e
+  r.icon:SetTexture(iconFor(e))
   r.slot:SetText(row.slotLabel)
   r.name:SetText(e.name)
   r.status:SetText("")

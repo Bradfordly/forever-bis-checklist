@@ -5,7 +5,7 @@ local Core = require("Core")
 local STUBS = {
   "GetInventoryItemID", "C_Item", "InCombatLockdown", "TooltipDataProcessor", "Enum", "issecretvalue",
   "geterrorhandler", "debugstack", "C_Timer", "GetItemInfo", "ChatEdit_InsertLink", "DressUpItemLink",
-  "IsShiftKeyDown", "IsControlKeyDown",
+  "IsShiftKeyDown", "IsControlKeyDown", "GetItemIcon", "GetItemInfoInstant",
 }
 
 -- Loads WowApi.lua the way the game does: with the add-on name and its shared table.
@@ -487,6 +487,32 @@ describe("WowApi", function()
       assert.is_nil(Api.ItemName(5))
       _G.issecretvalue = function(v) return v == 4 end
       assert.are.same({ "Test" }, { Api.ItemName(5) })
+    end)
+
+    it("gives the icon from C_Item.GetItemIconByID, GetItemIcon, or GetItemInfoInstant's fifth value", function()
+      local Api = loadApi()
+      _G.C_Item = { GetItemIconByID = function() return 135000 end }
+      assert.are.equal(135000, Api.ItemIcon(5))
+      _G.C_Item = {}
+      _G.GetItemIcon = function() return "Interface\\Icons\\INV_Test" end
+      assert.are.equal("Interface\\Icons\\INV_Test", Api.ItemIcon(5))
+      _G.GetItemIcon = nil
+      _G.C_Item = { GetItemInfoInstant = function() return 5, "Armor", "Cloth", "INVTYPE_HEAD", 136000 end }
+      assert.are.equal(136000, Api.ItemIcon(5))
+      _G.C_Item = {}
+      _G.GetItemInfoInstant = function() return 5, "Armor", "Cloth", "INVTYPE_HEAD", 137000 end
+      assert.are.equal(137000, Api.ItemIcon(5))
+    end)
+
+    it("gives no icon for nothing, an empty path, or a secret value", function()
+      local Api = loadApi()
+      _G.C_Item = {}
+      assert.is_nil(Api.ItemIcon(5))
+      _G.C_Item = { GetItemIconByID = function() return "" end }
+      assert.is_nil(Api.ItemIcon(5))
+      _G.C_Item = { GetItemIconByID = function() return 135000 end }
+      _G.issecretvalue = function() return true end
+      assert.is_nil(Api.ItemIcon(5))
     end)
 
     it("says why a link did not go into chat", function()

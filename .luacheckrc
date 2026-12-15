@@ -7,9 +7,9 @@ globals = { "SLASH_BISCHECKLIST1", "SLASH_BISCHECKLIST2", "SlashCmdList", "BisCh
 -- WoW API the add-on reads.
 read_globals = {
   "C_Item", "C_Timer", "ChatEdit_InsertLink", "CreateFrame", "DressUpItemLink", "Enum", "GameFontHighlightSmall",
-  "GameTooltip", "GetCursorPosition", "GetInventoryItemID", "GetItemInfo", "InCombatLockdown", "IsControlKeyDown",
-  "IsShiftKeyDown", "Minimap", "debugstack", "geterrorhandler", "issecretvalue", "TooltipDataProcessor", "UIParent",
-  "UISpecialFrames",
+  "GameTooltip", "GetCursorPosition", "GetInventoryItemID", "GetItemIcon", "GetItemInfo", "GetItemInfoInstant",
+  "InCombatLockdown", "IsControlKeyDown", "IsShiftKeyDown", "Minimap", "debugstack", "geterrorhandler",
+  "issecretvalue", "TooltipDataProcessor", "UIParent", "UISpecialFrames",
 }
 
 files["spec/"] = {
@@ -19,6 +19,6 @@ files["spec/"] = {
     "C_Item", "C_Timer", "Enum", "GetInventoryItemID", "InCombatLockdown", "issecretvalue", "TooltipDataProcessor",
     "debugstack", "geterrorhandler", "CreateFrame", "UIParent", "UISpecialFrames", "GameTooltip", "print",
     "GameFontHighlightSmall", "ChatEdit_InsertLink", "DressUpItemLink", "GetCursorPosition", "GetItemInfo",
-    "IsControlKeyDown", "IsShiftKeyDown", "Minimap", "BisChecklistDB",
+    "IsControlKeyDown", "IsShiftKeyDown", "Minimap", "BisChecklistDB", "GetItemIcon", "GetItemInfoInstant",
   },
 }
