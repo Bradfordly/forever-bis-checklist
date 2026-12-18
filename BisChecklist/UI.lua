@@ -1,4 +1,5 @@
--- The /bis window, its tabs (one per BiS source), the minimap button and the tooltip lines. Out of combat only:
+-- The /bis window, its tabs (one per BiS source) and their version drop-down, the minimap button and the tooltip
+-- lines. Out of combat only:
 -- /bis and the minimap button will not open the window in combat, the window closes the moment combat starts
 -- (PLAYER_REGEN_DISABLED), and nothing refreshes in combat. In combat, item tooltips get no lines and the row and
 -- tab tooltips do not show; the minimap button's tooltip only says it works out of combat.
@@ -17,15 +18,25 @@ local BUTTON_NAME = "BisChecklistMinimapButton"
 local TEMPLATE = "BasicFrameTemplateWithInset"
 local SCROLL_TEMPLATE = "UIPanelScrollFrameTemplate"
 local TAB_TEMPLATE = "UIPanelButtonTemplate"
+local MENU_NAME = "BisChecklistVersionMenu"
+local MENU_TEMPLATE = "UIDropDownMenuTemplate"
+-- The client's drop-down functions the version menu needs. Without any one of them, or without the template, the
+-- chosen version's name shows as plain text instead.
+local MENU_FUNCTIONS = {
+  "UIDropDownMenu_Initialize", "UIDropDownMenu_CreateInfo", "UIDropDownMenu_AddButton", "UIDropDownMenu_SetText",
+  "UIDropDownMenu_SetWidth", "UIDropDownMenu_EnableDropDown", "UIDropDownMenu_DisableDropDown",
+}
 
 -- Window layout, in pixels from the window's top left.
 local LEFT = 12 -- left margin of the tabs, the summary and the list
 local RIGHT = 34 -- right margin of the list: room for the scroll bar
 local TABS_TOP, TAB_HEIGHT, TAB_GAP = -28, 22, 4
-local HEADER_TOP = -56 -- the summary line
-local INFO_TOP, INFO_LINES = -72, 2 -- which page the list is from: up to two lines
-local LIST_TOP, LIST_BOTTOM = -104, 26 -- the scrolling list, under the page line; the bottom leaves room for the
--- resize grip
+local MENU_TOP, MENU_HEIGHT, MENU_WIDTH = -52, 32, 180 -- the version drop-down, under the tabs
+local MENU_INSET = 16 -- the drop-down template's empty margin on its left
+local HEADER_TOP = -56 - MENU_HEIGHT -- the summary line
+local INFO_TOP, INFO_LINES = -72 - MENU_HEIGHT, 2 -- which page the list is from: up to two lines
+local LIST_TOP, LIST_BOTTOM = -104 - MENU_HEIGHT, 26 -- the scrolling list, under the page line; the bottom leaves
+-- room for the resize grip
 -- Row layout, from the row's top left. A row is one block: the slot label level with the item name, the source and
 -- the TODO under the name, then a divider and a gap before the next slot.
 local SLOT_X, ICON_X, ICON_SIZE = 4, 92, 26 -- the item's icon sits left of its name
@@ -78,12 +89,14 @@ end
 -- --- Sources and settings ---------------------------------------------------------------------------------
 
 local sources = Data.sources
--- Per source: its list by item ID (for the tooltip line) and its item IDs. And every listed ID, of any source, to
--- pick our items' load events out of the rest.
+-- Per version of each source: its list by item ID (for the tooltip line) and its item IDs. And every listed ID, of
+-- any version, to pick our items' load events out of the rest.
 local derived, listedIDs = {}, {}
 for _, source in ipairs(sources) do
-  derived[source] = { index = Core.IndexByItemID(source.list), ids = Core.ItemIDs(source.list) }
-  for _, id in ipairs(derived[source].ids) do listedIDs[id] = true end
+  for _, version in ipairs(source.versions) do
+    derived[version] = { index = Core.IndexByItemID(version.list), ids = Core.ItemIDs(version.list) }
+    for _, id in ipairs(derived[version].ids) do listedIDs[id] = true end
+  end
 end
 
 -- The saved settings (BisChecklistDB). The game sets that global from the saved file after the add-on's files have
@@ -107,6 +120,11 @@ end
 -- The list on the selected tab.
 local function currentSource()
   return sourceByKey(getSettings().source) or sources[1]
+end
+
+-- The version of a source the player chose (its first until they choose).
+local function currentVersion(source)
+  return Core.FindVersion(source, getSettings().versions[source.key]) or source.versions[1]
 end
 
 -- True while a typed slash command or a click on a row runs: its errors are always printed; automatic work
@@ -180,22 +198,22 @@ local function watchLoads()
   watching = all
 end
 
--- Asks the game to load every item of a source's list it has not loaded, except IDs it has already turned down.
+-- Asks the game to load every item of a version's list it has not loaded, except IDs it has already turned down.
 -- Each request is guarded on its own, so one that fails does not stop the rest.
-local function requestItems(source)
+local function requestItems(version)
   guard("watching item loads", watchLoads)
-  for _, id in ipairs(derived[source].ids) do
+  for _, id in ipairs(derived[version].ids) do
     if not notInGame[id] then guard("loading item " .. id, Api.RequestItem, id) end
   end
 end
 
 -- --- What the player has ----------------------------------------------------------------------------------
 
--- The snapshot of the player's gear, bags and bank for a source's items, or nil when reading it failed. Counts the
+-- The snapshot of the player's gear, bags and bank for a version's items, or nil when reading it failed. Counts the
 -- game could not give are reported here.
-local function readSnapshot(source)
+local function readSnapshot(version)
   local snap
-  guard("reading your gear and bags", function() snap = Api.Snapshot(derived[source].ids) end)
+  guard("reading your gear and bags", function() snap = Api.Snapshot(derived[version].ids) end)
   if snap and snap.failed then
     for id, err in pairs(snap.failed) do Api.Report("counting item " .. id, err, not typing) end
   end
@@ -204,8 +222,8 @@ end
 
 -- Core's rows with the window's statuses on top: an item not owned whose ID the game turned down is Not in game;
 -- an item whose count could not be read is Can't check, not Missing.
-local function currentRows(source, snap)
-  local rows = Core.Rows(source.list, snap)
+local function currentRows(version, snap)
+  local rows = Core.Rows(version.list, snap)
   for _, row in ipairs(rows) do
     local id = row.entry.itemID
     if type(id) == "number" and not Core.IsOwned(row.status) then
@@ -239,10 +257,16 @@ local function summaryText(rows)
   return text
 end
 
--- "Wowhead: Raid BiS, read 2026-12-14", with the source's note.
-local function sourceInfo(source)
-  local text = ("%s: %s, read %s"):format(source.name, source.page, source.retrieved)
-  if source.note then text = text .. ". " .. source.note end
+-- A note without the full stops it may end with: sourceInfo puts its own between the parts.
+local function noStop(text)
+  return (text:gsub("%.+$", ""))
+end
+
+-- "Wowhead: Raid BiS, read 2026-12-14", with the version's note, then the source's, joined by single full stops.
+local function sourceInfo(source, version)
+  local text = ("%s: %s, read %s"):format(source.name, version.page, version.retrieved)
+  if version.note then text = text .. ". " .. noStop(version.note) end
+  if source.note then text = text .. ". " .. noStop(source.note) end
   return text
 end
 
@@ -281,6 +305,8 @@ end
 -- --- The window -------------------------------------------------------------------------------------------
 
 local frame, title, header, info, scroll, content, tabs -- set once the window is fully built
+-- The version drop-down, or the plain text standing in for it (menuIsDropDown false) on a client without one.
+local menu, menuIsDropDown
 local rows = {} -- row frames, built as a list needs them; more than the list's length are hidden
 -- What a failed build made, so the next try carries on with it instead of making a second window.
 local partial = { parts = {} }
@@ -591,9 +617,9 @@ local function ensureRows(parent, count)
   end
 end
 
--- "Best in slot: Affliction Warlock (Wowhead: Raid BiS)": the list on the selected tab.
-local function titleText(source)
-  return ("Best in slot: %s (%s: %s)"):format(Data.name, source.name, source.page)
+-- "Best in slot: Affliction Warlock (Wowhead: Raid BiS)": the chosen version on the selected tab.
+local function titleText(source, version)
+  return ("Best in slot: %s (%s: %s)"):format(Data.name, source.name, version.page)
 end
 
 local shownCount = 0 -- rows the selected list fills
@@ -601,17 +627,31 @@ local shownCount = 0 -- rows the selected list fills
 -- Fills every row of the selected list with what needs no game data, and lays them out.
 local function fillList()
   local source = currentSource()
-  local plain = Core.Rows(source.list, nil)
+  local version = currentVersion(source)
+  local plain = Core.Rows(version.list, nil)
   ensureRows(content, #plain)
   for i, row in ipairs(plain) do fillStatic(rows[i], row) end
   shownCount = #plain
-  title:SetText(titleText(source))
-  info:SetText(sourceInfo(source))
+  title:SetText(titleText(source, version))
+  info:SetText(sourceInfo(source, version))
   layoutRows(#plain)
   return plain
 end
 
--- Tab captions: the selected tab's in gold and held highlighted, the others in grey.
+-- The drop-down shows the selected tab's chosen version, and opens only when that source has more than one. The
+-- plain text that stands in for it shows the version's name.
+local function updateMenu()
+  local source = currentSource()
+  local version = currentVersion(source)
+  if not menuIsDropDown then
+    menu:SetText(version.name)
+    return
+  end
+  UIDropDownMenu_SetText(menu, version.name)
+  if #source.versions > 1 then UIDropDownMenu_EnableDropDown(menu) else UIDropDownMenu_DisableDropDown(menu) end
+end
+
+-- Tab captions: the selected tab's in gold and held highlighted, the others in grey. Then the version drop-down.
 local function updateTabs()
   local selected = currentSource()
   for _, tab in ipairs(tabs) do
@@ -619,16 +659,19 @@ local function updateTabs()
     tab:SetText(on and tab.source.name or ("|c" .. GREY .. tab.source.name .. "|r"))
     if on then pcall(tab.LockHighlight, tab) else pcall(tab.UnlockHighlight, tab) end
   end
+  updateMenu()
 end
 
 local function showTabTooltip(self)
   if Api.InCombat() then return end
   local s = self.source
+  local v = currentVersion(s)
   GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
   GameTooltip:AddLine(s.name, 1, 1, 1)
-  GameTooltip:AddLine(s.page, 0.8, 0.8, 0.8)
-  if s.url then GameTooltip:AddLine(s.url, 0.6, 0.6, 0.6) end
-  GameTooltip:AddLine("Read " .. s.retrieved, 0.6, 0.6, 0.6)
+  GameTooltip:AddLine(v.page, 0.8, 0.8, 0.8)
+  if v.url then GameTooltip:AddLine(v.url, 0.6, 0.6, 0.6) end
+  GameTooltip:AddLine("Read " .. v.retrieved, 0.6, 0.6, 0.6)
+  if v.note then GameTooltip:AddLine(v.note, 1, 0.82, 0, true) end
   if s.note then GameTooltip:AddLine(s.note, 1, 0.82, 0, true) end
   GameTooltip:AddLine("/bis missing " .. s.key .. " lists what you lack from it.", 0.6, 0.6, 0.6, true)
   GameTooltip:Show()
@@ -643,9 +686,80 @@ local function selectSource(key)
   updateTabs()
   pcall(scroll.SetVerticalScroll, scroll, 0)
   if frame:IsShown() then
-    guard("loading item data", requestItems, source)
+    guard("loading item data", requestItems, currentVersion(source))
     ns.Refresh()
   end
+end
+
+-- Shows another version of a source's list: saves the choice, and redraws an open window from the top.
+local function selectVersion(sourceKey, versionKey)
+  local source = sourceByKey(sourceKey)
+  local version = source and Core.FindVersion(source, versionKey)
+  if not version then return end
+  getSettings().versions[source.key] = version.key
+  if not partial.done then return end
+  updateTabs()
+  pcall(scroll.SetVerticalScroll, scroll, 0)
+  if frame:IsShown() then
+    guard("loading item data", requestItems, version)
+    ns.Refresh()
+  end
+end
+
+-- A click on a version in the drop-down: the client passes the button, then the info's arg1 and arg2.
+local function pickVersion(_, sourceKey, versionKey)
+  Api.Guard("switching list versions", selectVersion, sourceKey, versionKey)
+end
+
+-- The drop-down's buttons, when it opens: the selected tab's versions, the chosen one checked.
+local function fillMenu()
+  local source = currentSource()
+  local chosen = currentVersion(source)
+  for _, version in ipairs(source.versions) do
+    local item = UIDropDownMenu_CreateInfo()
+    item.text = version.name
+    item.checked = version == chosen
+    item.arg1, item.arg2 = source.key, version.key
+    item.func = pickVersion
+    UIDropDownMenu_AddButton(item)
+  end
+end
+
+local function hasDropDown()
+  for _, name in ipairs(MENU_FUNCTIONS) do
+    if type(_G[name]) ~= "function" then return false end
+  end
+  return true
+end
+
+-- The version drop-down under the tabs, carrying on from what a failed try left. On a client that has no drop-down
+-- functions, refuses the template or fails setting it up, a plain text shows the chosen version's name instead: the
+-- version can't be changed there, and only a failed setup is reported.
+local function buildMenu(f, p)
+  if p.menu then return end
+  if p.menuFrame == nil then
+    local ok, dd = false, nil
+    if hasDropDown() then ok, dd = pcall(CreateFrame, "Frame", MENU_NAME, f, MENU_TEMPLATE) end
+    p.menuFrame = ok and dd or false
+  end
+  local dd = p.menuFrame
+  if dd then
+    local ok, err = pcall(function()
+      dd:SetPoint("TOPLEFT", f, "TOPLEFT", LEFT - MENU_INSET, MENU_TOP)
+      UIDropDownMenu_SetWidth(dd, MENU_WIDTH)
+      UIDropDownMenu_Initialize(dd, function() Api.Guard("opening the version drop-down", fillMenu) end)
+    end)
+    if ok then
+      p.menu, p.menuIsDropDown = dd, true
+      return
+    end
+    Api.Report("making the version drop-down", err, true)
+    pcall(dd.Hide, dd)
+    p.menuFrame = false
+  end
+  local text = newText(f, "GameFontHighlightSmall")
+  text:SetPoint("TOPLEFT", f, "TOPLEFT", LEFT + 2, MENU_TOP - 8)
+  p.menu, p.menuIsDropDown = text, false
 end
 
 -- One button per source along the top of the window, carrying on from what a failed try left.
@@ -808,6 +922,7 @@ local function buildFrame()
     pcall(i.SetMaxLines, i, INFO_LINES) -- the list starts below two lines
     p.info = i
   end
+  buildMenu(f, p) -- after the summary and the page line, so their font strings are made first
   if not p.scroll then p.scroll = newScroll(f) end
   if not p.content then
     local c = CreateFrame("Frame", nil, p.scroll)
@@ -821,6 +936,7 @@ local function buildFrame()
   end
 
   frame, title, header, info, scroll, content, tabs = f, p.title, p.header, p.info, p.scroll, p.content, p.tabs
+  menu, menuIsDropDown = p.menu, p.menuIsDropDown
   fillList()
   updateTabs()
 
@@ -837,7 +953,7 @@ local function buildFrame()
       end
       -- Each on its own, so one the client refuses does not keep the window from hearing the others.
       for _, event in ipairs(WINDOW_EVENTS) do guard("opening the window", self.RegisterEvent, self, event) end
-      guard("loading item data", requestItems, currentSource())
+      guard("loading item data", requestItems, currentVersion(currentSource()))
       guard("filling in the window", ns.Refresh)
     end)
     f:SetScript("OnHide", function(self)
@@ -871,8 +987,8 @@ function ns.Refresh()
   header:SetText("")
   -- The parts that need no game data first, so they show even if a game call below fails.
   fillList()
-  local source = currentSource()
-  local shown = currentRows(source, readSnapshot(source))
+  local version = currentVersion(currentSource())
+  local shown = currentRows(version, readSnapshot(version))
   for i, row in ipairs(shown) do
     rows[i].name:SetText(displayName(row.entry))
     rows[i].status:SetText(colored(row.status))
@@ -916,8 +1032,9 @@ local function showButtonTooltip(self)
     GameTooltip:AddLine("Out of combat only.", 1, 0.5, 0.25)
   else
     local source = currentSource()
-    local shown = currentRows(source, readSnapshot(source))
-    local text = ("Owned %d of %d (%s)"):format(ownedCount(shown), #shown, source.name)
+    local version = currentVersion(source)
+    local shown = currentRows(version, readSnapshot(version))
+    local text = ("Owned %d of %d (%s, %s)"):format(ownedCount(shown), #shown, source.name, version.name)
     local unchecked = 0
     for _, row in ipairs(shown) do
       if row.status == UNCHECKED then unchecked = unchecked + 1 end
@@ -1001,11 +1118,12 @@ local function sourceFrom(text)
 end
 
 local function printMissing(source)
+  local version = currentVersion(source)
   -- Starts the load watcher too, so an ID the game turns down shows up in the next /bis missing or /bis check.
-  requestItems(source)
-  Api.Print(sourceInfo(source))
+  requestItems(version)
+  Api.Print(sourceInfo(source, version))
   local any = false
-  for _, row in ipairs(currentRows(source, readSnapshot(source))) do
+  for _, row in ipairs(currentRows(version, readSnapshot(version))) do
     if not Core.IsOwned(row.status) then
       any = true
       local e = row.entry
@@ -1024,9 +1142,10 @@ end
 
 -- /bis check: one line per entry with what the game says about its item ID, for checking a list in game.
 local function printCheck(source)
-  requestItems(source)
-  Api.Print(sourceInfo(source))
-  for _, row in ipairs(currentRows(source, readSnapshot(source))) do
+  local version = currentVersion(source)
+  requestItems(version)
+  Api.Print(sourceInfo(source, version))
+  for _, row in ipairs(currentRows(version, readSnapshot(version))) do
     local e = row.entry
     local id = e.itemID
     local said
@@ -1105,10 +1224,11 @@ SlashCmdList.BISCHECKLIST = function(msg)
   typing = false
 end
 
--- One line per list the item is on: "Best in slot (Wowhead): Head".
+-- One line per source whose chosen version lists the item: "Best in slot (Wowhead, Raid): Head".
 Api.HookItemTooltips(function(tooltip, itemID)
   for _, source in ipairs(sources) do
-    local line = Core.TooltipLine(derived[source].index[itemID], source.name)
+    local version = currentVersion(source)
+    local line = Core.TooltipLine(derived[version].index[itemID], source.name, version.name)
     if line then tooltip:AddLine(line, 0.58, 0.51, 0.79) end
   end
 end)

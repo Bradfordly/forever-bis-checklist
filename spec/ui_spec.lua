@@ -3,6 +3,10 @@
 -- so filling in the live data never breaks these specs.
 
 local FILES = { "Boot.lua", "Core.lua", "Data.lua", "WowApi.lua", "UI.lua" }
+local DROPDOWN_API = {
+  "UIDropDownMenu_Initialize", "UIDropDownMenu_CreateInfo", "UIDropDownMenu_AddButton", "UIDropDownMenu_SetText",
+  "UIDropDownMenu_SetWidth", "UIDropDownMenu_EnableDropDown", "UIDropDownMenu_DisableDropDown",
+}
 local GLOBALS = {
   "CreateFrame", "UIParent", "UISpecialFrames", "SlashCmdList", "GameTooltip", "SLASH_BISCHECKLIST1",
   "SLASH_BISCHECKLIST2", "GetInventoryItemID", "C_Item", "C_Timer", "InCombatLockdown", "TooltipDataProcessor",
@@ -10,26 +14,45 @@ local GLOBALS = {
   "ChatEdit_InsertLink", "DressUpItemLink", "GetCursorPosition", "Minimap", "BisChecklistDB", "GetItemIcon",
   "GetItemInfoInstant",
 }
+for _, name in ipairs(DROPDOWN_API) do GLOBALS[#GLOBALS + 1] = name end
 
 local FIXTURE = {
   { slot = "head", name = "Fixture Hood", itemID = 101, source = "Fixture Boss" },
   { slot = "neck", name = "Fixture Chain", todo = "Fixture todo text" },
 }
 
--- Two sources: Alpha (the fixture above) and Beta, a list of one item of its own.
+-- Two sources: Alpha (the fixture above) with one version, and Beta with two: Raid, a list of one item of its own,
+-- then Pre-Raid, a list of two more.
 local BETA = {
   { slot = "head", name = "Beta Cowl", itemID = 301, source = "Beta Boss" },
 }
+local BETA_PRE = {
+  { slot = "head", name = "Beta Hat", itemID = 302, source = "Beta Vendor" },
+  { slot = "neck", name = "Beta Beads", itemID = 303, source = "Beta Quest" },
+}
 local function fixtureSources()
   return {
-    { key = "alpha", name = "Alpha", page = "Alpha BiS", url = "https://alpha.example/bis", retrieved = "2026-12-01",
-      list = FIXTURE },
-    { key = "beta", name = "Beta", page = "Beta BiS", url = "https://beta.example/bis", retrieved = "2026-12-02",
-      note = "Beta note", list = BETA },
+    { key = "alpha", name = "Alpha", versions = {
+      { key = "raid", name = "Raid", page = "Alpha BiS", url = "https://alpha.example/bis", retrieved = "2026-12-01",
+        list = FIXTURE },
+    } },
+    { key = "beta", name = "Beta", note = "Beta note", versions = {
+      { key = "raid", name = "Raid", page = "Beta BiS", url = "https://beta.example/bis", retrieved = "2026-12-02",
+        list = BETA },
+      { key = "preraid", name = "Pre-Raid", page = "Beta Pre-Raid BiS", url = "https://beta.example/preraid",
+        retrieved = "2026-12-03", note = "Pre-raid note", list = BETA_PRE },
+    } },
   }
 end
 
+-- A source of one version holding list, for cases that need a list of their own.
+local function oneList(list)
+  return { key = "a", name = "A", versions = { { key = "v", name = "V", page = "p", url = "https://a.example/",
+    retrieved = "2026-12-01", list = list } } }
+end
+
 local TEMPLATE = "BasicFrameTemplateWithInset"
+local DROPDOWN_TEMPLATE = "UIDropDownMenuTemplate"
 
 local function noop() end
 
@@ -112,7 +135,10 @@ end
 -- GetItemCount, GetItemNameByID and RequestLoadItemDataByID fail for an item; nameCalls[id] counts name lookups;
 -- failFont and failEvent to make that font or event fail; failClose to make the close button fail.
 -- links[id] for the link GetItemInfo gives; modifier = "shift" or "ctrl" for the key held; chatOpen when a chat line
--- is open (ChatEdit_InsertLink takes the link); cursor = { x, y }.
+-- is open (ChatEdit_InsertLink takes the link); cursor = { x, y }; failDropDown to make CreateFrame refuse the
+-- drop-down's template.
+-- t.menuButtons holds what the last call to the drop-down's initialize function added (UIDropDownMenu_AddButton).
+-- opts.noDropDown leaves the UIDropDownMenu_* functions out, as on a client without them.
 -- opts.realData keeps the real Data.lua lists (otherwise the two fixture sources stand in); opts.saved is what the
 -- game saved (BisChecklistDB); opts.skip names files to leave out, as if they failed to load.
 local function loadAddon(opts)
@@ -127,6 +153,7 @@ local function loadAddon(opts)
   _G.CreateFrame = function(kind, name, parent, template)
     if template == TEMPLATE and game.template == "missing" then error("Couldn't find inherited node") end
     if template == "UIPanelCloseButton" and game.failClose then error("no close button") end
+    if template == DROPDOWN_TEMPLATE and game.failDropDown then error("Couldn't find inherited node") end
     local w = newWidget(name, game)
     w.kind, w.parent = kind, parent
     if template == TEMPLATE and game.template == "ignored" then template = nil end
@@ -185,6 +212,25 @@ local function loadAddon(opts)
   _G.Enum = { TooltipDataType = { Item = 0 } }
   _G.TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) t.postCall = fn end }
   _G.geterrorhandler = function() return function(err) t.errors[#t.errors + 1] = err end end
+  -- The drop-down functions record what they were asked: Initialize calls the initialize function at once, as the
+  -- client's does.
+  t.menuButtons = {}
+  if not opts.noDropDown then
+    _G.UIDropDownMenu_Initialize = function(frame, fn)
+      frame.initialize = fn
+      t.menuButtons = {}
+      fn(frame, 1)
+    end
+    _G.UIDropDownMenu_CreateInfo = function() return {} end
+    _G.UIDropDownMenu_AddButton = function(info, level)
+      info.level = level
+      t.menuButtons[#t.menuButtons + 1] = info
+    end
+    _G.UIDropDownMenu_SetText = function(frame, text) frame.menuText = text end
+    _G.UIDropDownMenu_SetWidth = function(frame, width) frame.menuWidth = width end
+    _G.UIDropDownMenu_EnableDropDown = function(frame) frame.menuEnabled = true end
+    _G.UIDropDownMenu_DisableDropDown = function(frame) frame.menuEnabled = false end
+  end
 
   local skip = {}
   for _, file in ipairs(opts.skip or {}) do skip[file] = true end
@@ -267,6 +313,27 @@ local function loadAddon(opts)
     end
   end
   function t.all() return table.concat(t.printed, "\n") end
+  -- The window's version drop-down.
+  function t.menu()
+    for _, f in ipairs(t.frames) do
+      if rawget(f, "template") == DROPDOWN_TEMPLATE then return f end
+    end
+  end
+  -- Opens the drop-down, as a click on it does when it is enabled: returns the buttons it lists.
+  function t.openMenu()
+    local menu = t.menu()
+    assert.is_true(menu.menuEnabled, "the drop-down is disabled")
+    t.menuButtons = {}
+    menu.initialize(menu, 1)
+    return t.menuButtons
+  end
+  -- Picks a version in the drop-down by its name, as a click on its button does.
+  function t.pick(name)
+    for _, info in ipairs(t.openMenu()) do
+      if info.text == name then return info.func({}, info.arg1, info.arg2, info.checked) end
+    end
+    error("no version " .. name .. " in the drop-down")
+  end
   return t
 end
 
@@ -395,7 +462,7 @@ describe("UI", function()
       local t = loadAddon()
       local tip = newWidget("ItemTooltip")
       t.postCall(tip, { id = 101 })
-      assert.are.same({ "Best in slot (Alpha): Head" }, tip.lines)
+      assert.are.same({ "Best in slot (Alpha, Raid): Head" }, tip.lines)
     end)
 
     it("adds nothing for an item not on the list", function()
@@ -421,7 +488,7 @@ describe("UI", function()
     it("shows the slot and name of every entry of the real list as soon as it opens", function()
       local t = loadAddon({ realData = true })
       bis("")
-      for _, entry in ipairs(t.ns.Data.sources[1].list) do
+      for _, entry in ipairs(t.ns.Data.sources[1].versions[1].list) do
         local r = t.row(entry.name)
         assert.is_table(r, entry.name)
         assert.are.equal(entry.name, r.name.text)
@@ -522,8 +589,7 @@ describe("UI", function()
     it("wraps a long source or TODO onto more lines and makes the row taller", function()
       local long = string.rep("A long TODO line that goes on. ", 12)
       local list = { { slot = "head", name = "Hood", itemID = 1, source = "Boss", todo = long } }
-      local t = loadAddon({ sources = { { key = "a", name = "A", page = "p", url = "https://a.example/",
-        retrieved = "2026-12-01", list = list } } })
+      local t = loadAddon({ sources = { oneList(list) } })
       bis("")
       local r = t.row("Hood")
       assert.is_true(r.todo.wordWrap)
@@ -769,7 +835,7 @@ describe("UI", function()
 
     it("asks for the other items when asking for one fails", function()
       local t = loadAddon({ realData = true })
-      local ids = t.ns.Core.ItemIDs(t.ns.Data.sources[1].list)
+      local ids = t.ns.Core.ItemIDs(t.ns.Data.sources[1].versions[1].list)
       assert.is_true(#ids > 1)
       t.game.requestError[ids[1]] = "no loading"
       bis("check")
@@ -1236,7 +1302,7 @@ describe("UI", function()
 
     it("says when you have everything", function()
       local sources = fixtureSources()
-      sources[1].list = { FIXTURE[1] }
+      sources[1].versions[1].list = { FIXTURE[1] }
       local t = loadAddon({ sources = sources })
       t.game.counts[101] = 1
       bis("missing")
@@ -1355,11 +1421,11 @@ describe("UI", function()
 
     it("adds a tooltip line for each list an item is on", function()
       local sources = fixtureSources()
-      sources[2].list = { { slot = "neck", name = "Fixture Hood", itemID = 101, source = "Beta Boss" } }
+      sources[2].versions[1].list = { { slot = "neck", name = "Fixture Hood", itemID = 101, source = "Beta Boss" } }
       local t = loadAddon({ sources = sources })
       local tip = newWidget("ItemTooltip")
       t.postCall(tip, { id = 101 })
-      assert.are.same({ "Best in slot (Alpha): Head", "Best in slot (Beta): Neck" }, tip.lines)
+      assert.are.same({ "Best in slot (Alpha, Raid): Head", "Best in slot (Beta, Raid): Neck" }, tip.lines)
     end)
 
     it("shows the real lists' tabs", function()
@@ -1367,6 +1433,252 @@ describe("UI", function()
       bis("")
       assert.is_table(t.tab("Wowhead"))
       assert.is_table(t.tab("Icy Veins"))
+    end)
+  end)
+
+  describe("versions", function()
+    local function texts(buttons)
+      local list = {}
+      for i, info in ipairs(buttons) do list[i] = info.text end
+      return list
+    end
+
+    local function checked(buttons)
+      local list = {}
+      for i, info in ipairs(buttons) do list[i] = info.checked == true end
+      return list
+    end
+
+    local function info(t) return t.mainFrame().fontStrings[3].text end
+    local function title(t) return t.mainFrame().fontStrings[1].text end
+    local function rowNames(t)
+      local list = {}
+      for i, r in ipairs(t.rows()) do list[i] = r.name.text end
+      return list
+    end
+
+    it("puts the drop-down between the tabs and the summary", function()
+      local t = loadAddon()
+      bis("")
+      local menu, tab = t.menu(), t.tab("Alpha")
+      assert.is_table(menu)
+      assert.are.equal(t.mainFrame(), menu.parent)
+      assert.is_string(rawget(menu, "name"))
+      local y = menu.points[1][5]
+      assert.is_true(y <= tab.points[1][5] - tab.height)
+      -- The drop-down template is about 32 px tall: the summary starts below it.
+      assert.is_true(t.headerString().points[1][3] <= y - 32)
+    end)
+
+    it("joins the page and the notes with single full stops, even when a note ends in one", function()
+      local sources = fixtureSources()
+      sources[2].note = "Beta note."
+      sources[2].versions[2].note = "Pre-raid note..."
+      local t = loadAddon({ sources = sources, saved = { source = "beta", versions = { beta = "preraid" } } })
+      t.addonLoaded()
+      bis("")
+      assert.are.equal("Beta: Beta Pre-Raid BiS, read 2026-12-03. Pre-raid note. Beta note", info(t))
+      assert.is_nil(info(t):find("..", 1, true))
+      t.printed = {}
+      bis("missing")
+      assert.are.equal("Beta: Beta Pre-Raid BiS, read 2026-12-03. Pre-raid note. Beta note", t.printed[1])
+    end)
+
+    -- The page line holds two lines. At the default width, with 6 px a letter (as the stub font strings measure),
+    -- every real version's page line must wrap, word by word, into two lines.
+    it("fits every real version's page line into two lines at the default window width", function()
+      local data = loadAddon({ realData = true }).ns.Data
+      for _, source in ipairs(data.sources) do
+        for _, version in ipairs(source.versions) do
+          local t = loadAddon({ realData = true,
+            saved = { source = source.key, versions = { [source.key] = version.key } } })
+          t.addonLoaded()
+          bis("")
+          local frame, fs = t.mainFrame(), t.mainFrame().fontStrings[3]
+          local perLine = math.floor((frame.width - fs.points[1][4] + fs.points[2][4]) / 6)
+          local lines, used = 1, 0
+          for word in fs.text:gmatch("%S+") do
+            local need = used == 0 and #word or used + 1 + #word
+            if need > perLine then
+              lines, used = lines + 1, #word
+            else
+              used = need
+            end
+          end
+          assert.is_true(lines <= 2, fs.text)
+          assert.is_nil(fs.text:find("..", 1, true), fs.text)
+        end
+      end
+    end)
+
+    it("shows a source's only version greyed out, by name, so it can't be opened", function()
+      local t = loadAddon()
+      bis("")
+      local menu = t.menu()
+      assert.are.equal("Raid", menu.menuText)
+      assert.is_false(menu.menuEnabled)
+    end)
+
+    it("enables the drop-down for a source with several versions, lists them all and marks the chosen one", function()
+      local t = loadAddon()
+      bis("")
+      t.tab("Beta").scripts.OnClick(t.tab("Beta"))
+      local menu = t.menu()
+      assert.are.equal("Raid", menu.menuText)
+      assert.is_true(menu.menuEnabled)
+      local buttons = t.openMenu()
+      assert.are.same({ "Raid", "Pre-Raid" }, texts(buttons))
+      assert.are.same({ true, false }, checked(buttons))
+      t.tab("Alpha").scripts.OnClick(t.tab("Alpha"))
+      assert.is_false(menu.menuEnabled)
+      assert.are.equal("Raid", menu.menuText)
+    end)
+
+    it("redraws the rows, summary, page line, title and tab tooltip from the version chosen, and saves it", function()
+      local t = loadAddon()
+      t.addonLoaded()
+      bis("")
+      t.tab("Beta").scripts.OnClick(t.tab("Beta"))
+      t.game.counts[302] = 1
+      t.pick("Pre-Raid")
+      assert.are.same({ "Beta Hat", "Beta Beads" }, rowNames(t))
+      assert.matches("^Owned 1 of 2", t.header())
+      assert.are.equal("Beta: Beta Pre-Raid BiS, read 2026-12-03. Pre-raid note. Beta note", info(t))
+      assert.are.equal("Best in slot: Affliction Warlock (Beta: Beta Pre-Raid BiS)", title(t))
+      assert.are.equal("Pre-Raid", t.menu().menuText)
+      assert.are.same({ false, true }, checked(t.openMenu()))
+      assert.is_true(t.game.requested[302])
+      assert.is_true(t.game.requested[303])
+      assert.are.equal("preraid", _G.BisChecklistDB.versions.beta)
+      assert.are.equal("beta", _G.BisChecklistDB.source)
+      local beta = t.tab("Beta")
+      beta.scripts.OnEnter(beta)
+      local lines = table.concat(_G.GameTooltip.lines, "\n")
+      for _, text in ipairs({ "Beta Pre-Raid BiS", "https://beta.example/preraid", "2026-12-03", "Pre-raid note",
+        "Beta note" }) do
+        assert.matches(text, lines, 1, true)
+      end
+      assert.is_nil(lines:find("https://beta.example/bis", 1, true))
+    end)
+
+    it("keeps each tab's choice when switching tabs", function()
+      local t = loadAddon()
+      bis("")
+      t.tab("Beta").scripts.OnClick(t.tab("Beta"))
+      t.pick("Pre-Raid")
+      t.tab("Alpha").scripts.OnClick(t.tab("Alpha"))
+      assert.are.same({ "Fixture Hood", "Fixture Chain" }, rowNames(t))
+      assert.are.equal("Raid", t.menu().menuText)
+      t.tab("Beta").scripts.OnClick(t.tab("Beta"))
+      assert.are.same({ "Beta Hat", "Beta Beads" }, rowNames(t))
+      assert.are.equal("Pre-Raid", t.menu().menuText)
+      assert.matches("^Beta: Beta Pre%-Raid BiS", info(t))
+    end)
+
+    it("opens on the saved version after a reload, and on the first when the saved one is gone", function()
+      local t = loadAddon({ saved = { source = "beta", versions = { beta = "preraid" } } })
+      t.addonLoaded()
+      bis("")
+      assert.are.same({ "Beta Hat", "Beta Beads" }, rowNames(t))
+      assert.are.equal("Pre-Raid", t.menu().menuText)
+      assert.are.equal("Best in slot: Affliction Warlock (Beta: Beta Pre-Raid BiS)", title(t))
+
+      t = loadAddon({ saved = { source = "beta", versions = { beta = "fullraid" } } })
+      t.addonLoaded()
+      bis("")
+      assert.are.same({ "Beta Cowl" }, rowNames(t))
+      assert.are.equal("Raid", t.menu().menuText)
+      assert.are.equal("raid", _G.BisChecklistDB.versions.beta)
+    end)
+
+    it("counts the chosen version in the minimap button's tooltip", function()
+      local t = loadAddon({ saved = { source = "beta", versions = { beta = "preraid" } } })
+      t.addonLoaded()
+      t.game.counts[303] = 1
+      local b = t.minimapButton()
+      b.scripts.OnEnter(b)
+      assert.are.equal("Owned 1 of 2 (Beta, Pre-Raid)", _G.GameTooltip.lines[2])
+    end)
+
+    it("prints the chosen version in /bis missing, for the selected tab or the list named", function()
+      local t = loadAddon({ saved = { source = "beta", versions = { beta = "preraid" } } })
+      t.addonLoaded()
+      bis("missing")
+      assert.are.equal("Beta: Beta Pre-Raid BiS, read 2026-12-03. Pre-raid note. Beta note", t.printed[1])
+      assert.matches("^Head: Beta Hat %(Beta Vendor%)", t.printed[2])
+      assert.matches("^Neck: Beta Beads %(Beta Quest%)", t.printed[3])
+      assert.is_true(t.game.requested[302])
+      assert.is_nil(t.all():find("Beta Cowl", 1, true))
+
+      t = loadAddon({ saved = { source = "alpha", versions = { beta = "preraid" } } })
+      t.addonLoaded()
+      bis("missing beta")
+      assert.matches("^Head: Beta Hat", t.printed[2])
+      assert.is_nil(t.all():find("Beta Cowl", 1, true))
+    end)
+
+    it("checks the chosen version in /bis check, for the selected tab or the list named", function()
+      local t = loadAddon({ saved = { source = "alpha", versions = { beta = "preraid" } } })
+      t.addonLoaded()
+      t.game.names[302] = "Beta Hat"
+      bis("check beta")
+      assert.are.equal("Beta: Beta Pre-Raid BiS, read 2026-12-03. Pre-raid note. Beta note", t.printed[1])
+      assert.are.equal("Head: Beta Hat: item 302: OK, Missing", t.printed[2])
+
+      t = loadAddon({ saved = { source = "beta", versions = { beta = "preraid" } } })
+      t.addonLoaded()
+      t.game.names[302] = "Beta Hat"
+      bis("check")
+      assert.are.equal("Head: Beta Hat: item 302: OK, Missing", t.printed[2])
+    end)
+
+    it("gives an item tooltip one line per source, from its chosen version, naming the version", function()
+      local sources = fixtureSources()
+      sources[2].versions[2].list = { { slot = "neck", name = "Fixture Hood", itemID = 101, source = "Beta Boss" } }
+      local t = loadAddon({ sources = sources })
+      local tip = newWidget("ItemTooltip")
+      t.postCall(tip, { id = 101 })
+      assert.are.same({ "Best in slot (Alpha, Raid): Head" }, tip.lines)
+
+      t = loadAddon({ sources = sources, saved = { versions = { beta = "preraid" } } })
+      t.addonLoaded()
+      tip = newWidget("ItemTooltip")
+      t.postCall(tip, { id = 101 })
+      assert.are.same({ "Best in slot (Alpha, Raid): Head", "Best in slot (Beta, Pre-Raid): Neck" }, tip.lines)
+    end)
+
+    -- A client with no usable drop-down: the version's name shows as plain text, and nothing is reported.
+    local function plainText(t)
+      for i, fs in ipairs(t.mainFrame().fontStrings) do
+        if i > 3 and type(rawget(fs, "text")) == "string" then return fs end
+      end
+    end
+
+    it("shows the saved version's name as plain text when the client has no drop-down functions", function()
+      local t = loadAddon({ noDropDown = true, saved = { source = "beta", versions = { beta = "preraid" } } })
+      t.addonLoaded()
+      bis("")
+      assert.is_true(t.mainFrame():IsShown())
+      assert.is_nil(t.menu())
+      assert.are.equal("Pre-Raid", plainText(t).text)
+      assert.are.same({ "Beta Hat", "Beta Beads" }, rowNames(t))
+      t.tab("Alpha").scripts.OnClick(t.tab("Alpha"))
+      assert.are.equal("Raid", plainText(t).text)
+      assert.is_nil(t.all():find("error", 1, true))
+      assert.are.same({}, t.errors)
+    end)
+
+    it("shows the first version's name as plain text when the client refuses the drop-down's template", function()
+      local t = loadAddon()
+      t.game.failDropDown = true
+      t.addonLoaded()
+      bis("")
+      t.tab("Beta").scripts.OnClick(t.tab("Beta"))
+      assert.is_true(t.mainFrame():IsShown())
+      assert.is_nil(t.menu())
+      assert.are.equal("Raid", plainText(t).text)
+      assert.are.same({ "Beta Cowl" }, rowNames(t))
+      assert.is_nil(t.all():find("error", 1, true))
     end)
   end)
 
@@ -1542,7 +1854,7 @@ describe("UI", function()
       t.game.counts[101] = 1
       b.scripts.OnEnter(b)
       assert.are.equal("BiS Checklist", _G.GameTooltip.lines[1])
-      assert.are.equal("Owned 1 of 2 (Alpha)", _G.GameTooltip.lines[2])
+      assert.are.equal("Owned 1 of 2 (Alpha, Raid)", _G.GameTooltip.lines[2])
       t.game.combat = true
       _G.GameTooltip.lines = {}
       b.scripts.OnEnter(b)
@@ -1815,7 +2127,7 @@ describe("UI", function()
       local LINK2 = "|cffa335ee|Hitem:401::::::::60:::::|h[Fixture Trinket]|h|r"
       local function trinketSources()
         local sources = fixtureSources()
-        sources[1].list = { { slot = "trinket1", name = "Fixture Trinket", itemID = 401, source = "Boss" },
+        sources[1].versions[1].list = { { slot = "trinket1", name = "Fixture Trinket", itemID = 401, source = "Boss" },
           { slot = "head", name = "Fixture Hood", itemID = 101, source = "Fixture Boss" } }
         return sources
       end
@@ -1823,9 +2135,10 @@ describe("UI", function()
       it("does not offer it in a neck, ring or trinket row's tooltip", function()
         local sources = fixtureSources()
         local slots = { "neck", "finger1", "finger2", "trinket1", "trinket2" }
-        sources[1].list = { { slot = "head", name = "Fixture Hood", itemID = 101, source = "Fixture Boss" } }
+        local list = { { slot = "head", name = "Fixture Hood", itemID = 101, source = "Fixture Boss" } }
+        sources[1].versions[1].list = list
         for i, slot in ipairs(slots) do
-          sources[1].list[#sources[1].list + 1] =
+          list[#list + 1] =
             { slot = slot, name = "Fixture " .. slot, itemID = 400 + i, source = "Boss" }
         end
         local t = loadAddon({ sources = sources })
@@ -1958,7 +2271,7 @@ describe("UI", function()
       local b = t.minimapButton()
       t.game.countError[101] = "GetItemCount broke"
       b.scripts.OnEnter(b)
-      assert.are.equal("Owned 0 of 2 (Alpha), can't check 1", _G.GameTooltip.lines[2])
+      assert.are.equal("Owned 0 of 2 (Alpha, Raid), can't check 1", _G.GameTooltip.lines[2])
     end)
 
     it("stops following the cursor when hidden mid-drag", function()

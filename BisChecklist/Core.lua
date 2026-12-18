@@ -152,16 +152,17 @@ function Core.IndexByItemID(list)
   return index
 end
 
--- "Best in slot (Wowhead): Head": the line an item's tooltip gets for one list.
-function Core.TooltipLine(indexed, sourceName)
+-- "Best in slot (Wowhead, Pre-Raid): Head": the line an item's tooltip gets for one source's chosen version.
+function Core.TooltipLine(indexed, sourceName, versionName)
   if type(sourceName) ~= "string" or sourceName == "" then error("TooltipLine needs a source name", 2) end
+  if type(versionName) ~= "string" or versionName == "" then error("TooltipLine needs a version name", 2) end
   if not indexed then return nil end
   local labels = {}
   for i, key in ipairs(indexed.slots) do
     local slot = Core.GetSlot(key)
     labels[i] = slot and slot.label or tostring(key)
   end
-  return "Best in slot (" .. sourceName .. "): " .. table.concat(labels, ", ")
+  return "Best in slot (" .. sourceName .. ", " .. versionName .. "): " .. table.concat(labels, ", ")
 end
 
 -- Slots that may share one item ID: a player can wear two copies of a ring or trinket.
@@ -208,11 +209,13 @@ function Core.Validate(list)
 end
 
 -- --- Sources ------------------------------------------------------------------------------------------------
--- A source is one site's list, shown on its own tab:
---   { key = "wowhead", name = "Wowhead", list = { entries }, page = "Raid BiS", url = "https://...",
---     retrieved = "2026-12-14", note = optional }
--- url may be left out only when the page could not be recorded, and then the note says so.
--- key is what /bis missing <source> takes and what the saved tab remembers: lower-case letters and digits.
+-- A source is one site, shown on its own tab, with the lists (versions) its page publishes:
+--   { key = "wowhead", name = "Wowhead", note = optional, versions = { version, ... } }
+--   version: { key = "raid", name = "Raid", page = "Raid BiS", url = "https://...", retrieved = "2026-12-14",
+--              note = optional, list = { entries } }
+-- A version's url may be left out only when the page could not be recorded, and then its note says so.
+-- A source's key is what /bis missing <source> takes and what the saved tab remembers; a version's key is what the
+-- saved choice of version remembers, unique within its source. Both are lower-case letters and digits.
 
 -- Lower case, letters and digits only: "Icy Veins" and "icy-veins" both read "icyveins".
 local function plain(text)
@@ -244,9 +247,55 @@ function Core.SourceKeys(sources)
   return table.concat(keys, ", ")
 end
 
+-- The version of a source with this key, or nil.
+function Core.FindVersion(source, key)
+  for _, version in ipairs(source.versions) do
+    if version.key == key then return version end
+  end
+  return nil
+end
+
 local function nonEmpty(v) return type(v) == "string" and v ~= "" end
 
--- Returns a list of problem strings for the sources and every list in them; empty when all is fine.
+local function validKey(v) return type(v) == "string" and v:match("^[a-z0-9]+$") ~= nil end
+
+-- Adds the problems of one version of a source, each starting with where (its source, then its key or position).
+local function validateVersion(version, i, keys, sourceWhere, add)
+  local where = sourceWhere .. " version " .. i
+  if type(version) ~= "table" then
+    add(where, "not a table")
+    return
+  end
+  if not validKey(version.key) then
+    add(where, "key must be lower-case letters and digits")
+  elseif keys[version.key] then
+    add(where, "duplicate key " .. version.key)
+  else
+    keys[version.key] = true
+    where = sourceWhere .. " version " .. version.key
+  end
+  if not nonEmpty(version.name) then add(where, "no name") end
+  for _, field in ipairs({ "name", "page", "note", "url" }) do
+    if hasBar(version[field]) then add(where, field .. " contains \"|\"") end
+  end
+  if not nonEmpty(version.page) then add(where, "no page name") end
+  if version.url == nil then
+    -- Only a list whose page could not be recorded goes without one, and its note must say why.
+    if not nonEmpty(version.note) then add(where, "no url, and no note saying why") end
+  elseif type(version.url) ~= "string" or not version.url:match("^https://[%w%.%-]+/%S*$") then
+    add(where, "url must be an https:// address")
+  end
+  if type(version.retrieved) ~= "string" or not version.retrieved:match("^%d%d%d%d%-%d%d%-%d%d$") then
+    add(where, "retrieved must be a date, YYYY-MM-DD")
+  end
+  if type(version.list) ~= "table" or #version.list == 0 then
+    add(where, "no list")
+  else
+    for _, problem in ipairs(Core.Validate(version.list)) do add(where, problem) end
+  end
+end
+
+-- Returns a list of problem strings for the sources, their versions and every list in them; empty when all is fine.
 function Core.ValidateSources(sources)
   local problems = {}
   local function add(where, msg) problems[#problems + 1] = where .. ": " .. msg end
@@ -260,7 +309,7 @@ function Core.ValidateSources(sources)
     if type(source) ~= "table" then
       add(where, "not a table")
     else
-      if type(source.key) ~= "string" or not source.key:match("^[a-z0-9]+$") then
+      if not validKey(source.key) then
         add(where, "key must be lower-case letters and digits")
       elseif keys[source.key] then
         add(where, "duplicate key " .. source.key)
@@ -269,23 +318,14 @@ function Core.ValidateSources(sources)
         where = "source " .. source.key
       end
       if not nonEmpty(source.name) then add(where, "no name") end
-      for _, field in ipairs({ "name", "page", "note", "url" }) do
+      for _, field in ipairs({ "name", "note" }) do
         if hasBar(source[field]) then add(where, field .. " contains \"|\"") end
       end
-      if not nonEmpty(source.page) then add(where, "no page name") end
-      if source.url == nil then
-        -- Only a list whose page could not be recorded goes without one, and its note must say why.
-        if not nonEmpty(source.note) then add(where, "no url, and no note saying why") end
-      elseif type(source.url) ~= "string" or not source.url:match("^https://[%w%.%-]+/%S*$") then
-        add(where, "url must be an https:// address")
-      end
-      if type(source.retrieved) ~= "string" or not source.retrieved:match("^%d%d%d%d%-%d%d%-%d%d$") then
-        add(where, "retrieved must be a date, YYYY-MM-DD")
-      end
-      if type(source.list) ~= "table" or #source.list == 0 then
-        add(where, "no list")
+      if type(source.versions) ~= "table" or #source.versions == 0 then
+        add(where, "no versions")
       else
-        for _, problem in ipairs(Core.Validate(source.list)) do add(where, problem) end
+        local versionKeys = {}
+        for v, version in ipairs(source.versions) do validateVersion(version, v, versionKeys, where, add) end
       end
     end
   end
@@ -312,8 +352,9 @@ function Core.WindowSize(width, height)
 end
 
 -- Makes what the game saved (anything, or nil on a first login) usable, in place where it is a table so the game
--- saves the same table: source is a known source key (the first source's otherwise), minimap.hide is true or
--- false, minimap.angle a number of degrees in [0, 360), and window.width and window.height the window's size.
+-- saves the same table: source is a known source key (the first source's otherwise), versions[sourceKey] the key
+-- of one of that source's versions (its first one's otherwise) for every source, minimap.hide is true or false,
+-- minimap.angle a number of degrees in [0, 360), and window.width and window.height the window's size.
 function Core.Settings(saved, sources)
   local s = type(saved) == "table" and saved or {}
   local known = false
@@ -321,6 +362,10 @@ function Core.Settings(saved, sources)
     if source.key == s.source then known = true end
   end
   if not known then s.source = sources[1] and sources[1].key or nil end
+  if type(s.versions) ~= "table" then s.versions = {} end
+  for _, source in ipairs(sources) do
+    if not Core.FindVersion(source, s.versions[source.key]) then s.versions[source.key] = source.versions[1].key end
+  end
   if type(s.minimap) ~= "table" then s.minimap = {} end
   local m = s.minimap
   m.hide = m.hide == true
