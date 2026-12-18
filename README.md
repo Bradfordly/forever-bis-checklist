@@ -14,9 +14,9 @@ play.
 | Tab | Version (drop-down) | Page | List used | Read |
 | --- | --- | --- | --- | --- |
 | Wowhead | Raid (the first) | [Affliction Warlock DPS BiS Gear (WoW: Forever)](https://www.wowhead.com/forever/guide/classes/warlock/affliction/bis-gear) | Raid BiS (page updated 2026-12-14); the tab showed other items on 2026-12-18 | 2026-12-14 |
-| Wowhead | Demonheart Set | same page | Demonheart Set (page updated 2026-12-17); items not on the Raid BiS list have a TODO for their source | 2026-12-18 |
-| Wowhead | Pre-Raid Technical | same page | Pre-raid Technical; sources as for the Demonheart Set | 2026-12-18 |
-| Wowhead | Pre-Raid Realistic | same page | Pre-raid Realistic; sources as for the Demonheart Set | 2026-12-18 |
+| Wowhead | Demonheart Set | same page | Demonheart Set (page updated 2026-12-17); sources from its per-slot tables (2026-12-18); three marked "Not confirmed yet" keep a TODO | 2026-12-18 |
+| Wowhead | Pre-Raid Technical | same page | Pre-raid Technical; sources from its per-slot tables | 2026-12-18 |
+| Wowhead | Pre-Raid Realistic | same page | Pre-raid Realistic; sources from its per-slot tables | 2026-12-18 |
 | Icy Veins | Complete Pre-Raid (the first) | [Affliction Warlock DPS Gear and Best in Slot (WoW: Forever)](https://www.icy-veins.com/wow-forever/affliction-warlock-ranged-dps-pve-gear-best-in-slot) | Complete Pre-Raid BiS (page updated 2026-12-12) | 2026-12-14 |
 | Icy Veins | Affordable Pre-Raid | same page | Affordable Pre-Raid BiS. The page's Full Raid BiS table was still empty, so it has no version | 2026-12-18 |
 | Mobalytics | Raid (the first) | Mobalytics' Affliction raid list (preview); its address was not recorded | The add-on's first list, with its remaining TODOs; three item IDs (278495, 275982, 272438) and the neck's and the signet's sources now come from Wowhead, which also confirmed 280888 | 2026-12-13 |
