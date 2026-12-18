@@ -138,8 +138,8 @@ describe("Core.IndexByItemID and Core.TooltipLine", function()
 
   it("builds a tooltip line naming the slot", function()
     local index = Core.IndexByItemID(sampleList())
-    assert.are.equal("Best in slot (Src): Head", Core.TooltipLine(index[101], "Src"))
-    assert.are.equal("Best in slot (Src): Ring 1", Core.TooltipLine(index[201], "Src"))
+    assert.are.equal("Best in slot (Src, Raid): Head", Core.TooltipLine(index[101], "Src", "Raid"))
+    assert.are.equal("Best in slot (Src, Raid): Ring 1", Core.TooltipLine(index[201], "Src", "Raid"))
   end)
 
   it("names every slot when one item fills two", function()
@@ -148,17 +148,23 @@ describe("Core.IndexByItemID and Core.TooltipLine", function()
       { slot = "trinket2", name = "T", itemID = 5, source = "x" },
     }
     local index = Core.IndexByItemID(list)
-    assert.are.equal("Best in slot (Src): Trinket 1, Trinket 2", Core.TooltipLine(index[5], "Src"))
+    assert.are.equal("Best in slot (Src, Raid): Trinket 1, Trinket 2", Core.TooltipLine(index[5], "Src", "Raid"))
   end)
 
   it("returns nil for no entry", function()
-    assert.is_nil(Core.TooltipLine(nil, "Src"))
+    assert.is_nil(Core.TooltipLine(nil, "Src", "Raid"))
   end)
 
   it("needs a source name", function()
     local index = Core.IndexByItemID(sampleList())
-    assert.has_error(function() Core.TooltipLine(index[101]) end)
-    assert.has_error(function() Core.TooltipLine(index[101], "") end)
+    assert.has_error(function() Core.TooltipLine(index[101], nil, "Raid") end)
+    assert.has_error(function() Core.TooltipLine(index[101], "", "Raid") end)
+  end)
+
+  it("needs a version name", function()
+    local index = Core.IndexByItemID(sampleList())
+    assert.has_error(function() Core.TooltipLine(index[101], "Src") end)
+    assert.has_error(function() Core.TooltipLine(index[101], "Src", "") end)
   end)
 end)
 
@@ -211,7 +217,7 @@ describe("Core has no WoW globals", function()
     mod.Rows(clean, nil)
     mod.Rows(clean, snap)
     mod.ItemIDs(clean)
-    mod.TooltipLine(mod.IndexByItemID(clean)[2], "Src")
+    mod.TooltipLine(mod.IndexByItemID(clean)[2], "Src", "Raid")
     mod.Validate(list)
   end)
 end)
@@ -300,20 +306,26 @@ describe("Core.Validate item IDs", function()
   end)
 end)
 
--- Two small sources for the source helpers.
+-- Two small sources for the source helpers: Wowhead with one version, Icy Veins with two.
 local function sampleSources()
   return {
-    { key = "wowhead", name = "Wowhead", page = "Raid BiS", url = "https://www.example.com/bis",
-      retrieved = "2026-12-14", list = sampleList() },
-    { key = "icyveins", name = "Icy Veins", page = "Pre-Raid BiS", url = "https://www.example.org/bis",
-      retrieved = "2026-12-12", note = "Pre-raid", list = sampleList() },
+    { key = "wowhead", name = "Wowhead", versions = {
+      { key = "raid", name = "Raid", page = "Raid BiS", url = "https://www.example.com/bis",
+        retrieved = "2026-12-14", list = sampleList() },
+    } },
+    { key = "icyveins", name = "Icy Veins", note = "No raid list yet", versions = {
+      { key = "preraid", name = "Pre-Raid", page = "Pre-Raid BiS", url = "https://www.example.org/bis",
+        retrieved = "2026-12-12", note = "Pre-raid", list = sampleList() },
+      { key = "affordable", name = "Affordable", page = "Affordable Pre-Raid BiS",
+        url = "https://www.example.org/bis", retrieved = "2026-12-12", list = sampleList() },
+    } },
   }
 end
 
-describe("Core.TooltipLine with a source name", function()
-  it("names the source", function()
+describe("Core.TooltipLine with a source and version name", function()
+  it("names the source and the version", function()
     local index = Core.IndexByItemID(sampleList())
-    assert.are.equal("Best in slot (Wowhead): Head", Core.TooltipLine(index[101], "Wowhead"))
+    assert.are.equal("Best in slot (Wowhead, Pre-Raid): Head", Core.TooltipLine(index[101], "Wowhead", "Pre-Raid"))
   end)
 end)
 
@@ -346,6 +358,20 @@ describe("Core.FindSource", function()
   end)
 end)
 
+describe("Core.FindVersion", function()
+  local icy = sampleSources()[2]
+
+  it("finds a source's version by its key", function()
+    assert.are.equal(icy.versions[2], Core.FindVersion(icy, "affordable"))
+    assert.are.equal(icy.versions[1], Core.FindVersion(icy, "preraid"))
+  end)
+
+  it("finds nothing for an unknown or missing key", function()
+    assert.is_nil(Core.FindVersion(icy, "raid"))
+    assert.is_nil(Core.FindVersion(icy, nil))
+  end)
+end)
+
 describe("Core.ValidateSources", function()
   it("accepts good sources", function()
     assert.are.same({}, Core.ValidateSources(sampleSources()))
@@ -356,59 +382,114 @@ describe("Core.ValidateSources", function()
     assert.are.same({ "sources: none" }, Core.ValidateSources(nil))
   end)
 
-  it("reports each bad field", function()
+  it("reports each bad field, naming the source and the version", function()
     local s = sampleSources()
     s[1].key = "Wow Head"
-    s[2].key = "icyveins"
     s[2].name = ""
-    s[2].page = nil
-    s[2].url = "http://insecure.example/bis"
-    s[2].retrieved = "14/12/2026"
+    local v = s[2].versions[1]
+    v.page = nil
+    v.url = "http://insecure.example/bis"
+    v.retrieved = "14/12/2026"
     local problems = table.concat(Core.ValidateSources(s), "\n")
     assert.matches("source 1: key must be lower%-case letters and digits", problems)
     assert.matches("source icyveins: no name", problems)
-    assert.matches("source icyveins: no page name", problems)
-    assert.matches("source icyveins: url must be an https:// address", problems)
-    assert.matches("source icyveins: retrieved must be a date, YYYY%-MM%-DD", problems)
+    assert.matches("source icyveins version preraid: no page name", problems)
+    assert.matches("source icyveins version preraid: url must be an https:// address", problems)
+    assert.matches("source icyveins version preraid: retrieved must be a date, YYYY%-MM%-DD", problems)
   end)
 
-  it("rejects \"|\" in a list's names, sources and TODOs, and in a source's name, page and note", function()
+  it("rejects \"|\" in a list's names, sources and TODOs, a source's name and note, and a version's fields", function()
     local s = sampleSources()
-    s[1].list[1].name = "Hood|r"
-    s[1].list[2].todo = "a|cffff0000b"
-    s[1].list[3].source = "Boss||B"
-    s[2].page = "Pre|Raid"
+    local raid, preraid = s[1].versions[1], s[2].versions[1]
+    raid.list[1].name = "Hood|r"
+    raid.list[2].todo = "a|cffff0000b"
+    raid.list[3].source = "Boss||B"
+    s[1].name = "Wow|head"
     s[2].note = "x|y"
-    s[2].url = "https://www.example.org/a|b"
+    preraid.name = "Pre|Raid"
+    preraid.page = "Pre|Raid BiS"
+    preraid.note = "x|y"
+    preraid.url = "https://www.example.org/a|b"
     local problems = table.concat(Core.ValidateSources(s), "\n")
-    assert.matches("source wowhead: entry 1: name contains \"|\"", problems, 1, true)
-    assert.matches("source wowhead: entry 2: todo contains \"|\"", problems, 1, true)
-    assert.matches("source wowhead: entry 3: source contains \"|\"", problems, 1, true)
-    assert.matches("source icyveins: page contains \"|\"", problems, 1, true)
+    assert.matches("source wowhead version raid: entry 1: name contains \"|\"", problems, 1, true)
+    assert.matches("source wowhead version raid: entry 2: todo contains \"|\"", problems, 1, true)
+    assert.matches("source wowhead version raid: entry 3: source contains \"|\"", problems, 1, true)
+    assert.matches("source wowhead: name contains \"|\"", problems, 1, true)
     assert.matches("source icyveins: note contains \"|\"", problems, 1, true)
-    assert.matches("source icyveins: url contains \"|\"", problems, 1, true)
+    assert.matches("source icyveins version preraid: name contains \"|\"", problems, 1, true)
+    assert.matches("source icyveins version preraid: page contains \"|\"", problems, 1, true)
+    assert.matches("source icyveins version preraid: note contains \"|\"", problems, 1, true)
+    assert.matches("source icyveins version preraid: url contains \"|\"", problems, 1, true)
   end)
 
-  it("reports duplicate keys", function()
+  it("reports duplicate source keys", function()
     local s = sampleSources()
     s[2].key = "wowhead"
     assert.matches("duplicate key wowhead", Core.ValidateSources(s)[1])
   end)
 
-  it("allows a missing url only with a note saying why", function()
+  it("allows a version with no url only with a note saying why", function()
     local s = sampleSources()
-    s[2].url = nil
+    s[2].versions[1].url = nil
     assert.are.same({}, Core.ValidateSources(s))
-    s[2].note = nil
-    assert.matches("no url, and no note saying why", Core.ValidateSources(s)[1])
+    s[2].versions[1].note = nil
+    assert.are.same({ "source icyveins version preraid: no url, and no note saying why" }, Core.ValidateSources(s))
   end)
 
-  it("checks each list and names its source", function()
+  it("checks each version's list and names its source and version", function()
     local s = sampleSources()
-    s[2].list = { { slot = "nowhere", name = "X", itemID = 1, source = "Y" } }
-    assert.are.same({ "source icyveins: entry 1: unknown slot nowhere" }, Core.ValidateSources(s))
-    s[2].list = {}
-    assert.are.same({ "source icyveins: no list" }, Core.ValidateSources(s))
+    s[2].versions[2].list = { { slot = "nowhere", name = "X", itemID = 1, source = "Y" } }
+    assert.are.same({ "source icyveins version affordable: entry 1: unknown slot nowhere" }, Core.ValidateSources(s))
+    s[2].versions[2].list = {}
+    assert.are.same({ "source icyveins version affordable: no list" }, Core.ValidateSources(s))
+    s[2].versions[2].list = nil
+    assert.are.same({ "source icyveins version affordable: no list" }, Core.ValidateSources(s))
+  end)
+
+  it("rejects a source whose versions are missing or empty", function()
+    local s = sampleSources()
+    s[1].versions = nil
+    s[2].versions = {}
+    assert.are.same({ "source wowhead: no versions", "source icyveins: no versions" }, Core.ValidateSources(s))
+    s = sampleSources()
+    s[1].versions = "raid"
+    assert.are.same({ "source wowhead: no versions" }, Core.ValidateSources(s))
+  end)
+
+  it("rejects a version with no valid key", function()
+    for _, key in ipairs({ false, "", "Pre-Raid", "pre raid" }) do
+      local s = sampleSources()
+      s[2].versions[2].key = key or nil
+      assert.are.same({ "source icyveins version 2: key must be lower-case letters and digits" },
+        Core.ValidateSources(s), tostring(key))
+    end
+  end)
+
+  it("rejects a version with no name, page, read date or list", function()
+    local s = sampleSources()
+    local v = s[2].versions[2]
+    v.name, v.page, v.retrieved, v.list = "", nil, nil, nil
+    assert.are.same({
+      "source icyveins version affordable: no name",
+      "source icyveins version affordable: no page name",
+      "source icyveins version affordable: retrieved must be a date, YYYY-MM-DD",
+      "source icyveins version affordable: no list",
+    }, Core.ValidateSources(s))
+  end)
+
+  it("rejects two versions with the same key in one source, but not in two sources", function()
+    local s = sampleSources()
+    s[2].versions[2].key = "preraid"
+    assert.are.same({ "source icyveins version 2: duplicate key preraid" }, Core.ValidateSources(s))
+    s = sampleSources()
+    s[1].versions[1].key = "preraid"
+    assert.are.same({}, Core.ValidateSources(s))
+  end)
+
+  it("reports a version that is not a table", function()
+    local s = sampleSources()
+    s[2].versions[2] = "affordable"
+    assert.are.same({ "source icyveins version 2: not a table" }, Core.ValidateSources(s))
   end)
 end)
 
@@ -418,6 +499,7 @@ describe("Core.Settings", function()
   it("fills in defaults on a first login", function()
     local s = Core.Settings(nil, sources)
     assert.are.equal("wowhead", s.source)
+    assert.are.same({ wowhead = "raid", icyveins = "preraid" }, s.versions)
     assert.is_false(s.minimap.hide)
     assert.are.equal(Core.DEFAULT_MINIMAP_ANGLE, s.minimap.angle)
     assert.are.equal(Core.WINDOW.width, s.window.width)
@@ -425,11 +507,14 @@ describe("Core.Settings", function()
   end)
 
   it("keeps good saved values, in the same table", function()
-    local saved = { source = "icyveins", minimap = { hide = true, angle = 30 }, window = { width = 800, height = 600 } }
+    local saved = { source = "icyveins", versions = { wowhead = "raid", icyveins = "affordable" },
+      minimap = { hide = true, angle = 30 }, window = { width = 800, height = 600 } }
+    local versions = saved.versions
     local s = Core.Settings(saved, sources)
     assert.are.equal(saved, s)
-    assert.are.same({ source = "icyveins", minimap = { hide = true, angle = 30 },
-      window = { width = 800, height = 600 } }, s)
+    assert.are.equal(versions, s.versions)
+    assert.are.same({ source = "icyveins", versions = { wowhead = "raid", icyveins = "affordable" },
+      minimap = { hide = true, angle = 30 }, window = { width = 800, height = 600 } }, s)
   end)
 
   it("replaces bad saved values", function()
@@ -446,6 +531,21 @@ describe("Core.Settings", function()
   it("keeps the angle in [0, 360)", function()
     assert.are.equal(350, Core.Settings({ minimap = { angle = -10 } }, sources).minimap.angle)
     assert.are.equal(0, Core.Settings({ minimap = { angle = 720 } }, sources).minimap.angle)
+  end)
+
+  it("keeps a saved version only when its source has a version with that key", function()
+    local s = Core.Settings({ versions = { icyveins = "affordable", wowhead = "preraid" } }, sources)
+    assert.are.same({ wowhead = "raid", icyveins = "affordable" }, s.versions)
+  end)
+
+  it("falls back to each source's first version when the saved one is missing or unknown", function()
+    assert.are.same({ wowhead = "raid", icyveins = "preraid" },
+      Core.Settings({ versions = { icyveins = "fullraid" } }, sources).versions)
+    assert.are.same({ wowhead = "raid", icyveins = "preraid" },
+      Core.Settings({ versions = { icyveins = 2, gone = "raid" } }, sources).versions)
+    assert.are.same({ wowhead = "raid", icyveins = "preraid" }, Core.Settings({ versions = "junk" }, sources).versions)
+    assert.are.same({ wowhead = "raid", icyveins = "preraid" }, Core.Settings("junk", sources).versions)
+    assert.are.same({ wowhead = "raid", icyveins = "preraid" }, Core.Settings(nil, sources).versions)
   end)
 end)
 
