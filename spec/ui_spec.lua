@@ -1466,7 +1466,49 @@ describe("UI", function()
       assert.is_string(rawget(menu, "name"))
       local y = menu.points[1][5]
       assert.is_true(y <= tab.points[1][5] - tab.height)
-      assert.is_true(t.headerString().points[1][3] < y)
+      -- The drop-down template is about 32 px tall: the summary starts below it.
+      assert.is_true(t.headerString().points[1][3] <= y - 32)
+    end)
+
+    it("joins the page and the notes with single full stops, even when a note ends in one", function()
+      local sources = fixtureSources()
+      sources[2].note = "Beta note."
+      sources[2].versions[2].note = "Pre-raid note..."
+      local t = loadAddon({ sources = sources, saved = { source = "beta", versions = { beta = "preraid" } } })
+      t.addonLoaded()
+      bis("")
+      assert.are.equal("Beta: Beta Pre-Raid BiS, read 2026-12-03. Pre-raid note. Beta note", info(t))
+      assert.is_nil(info(t):find("..", 1, true))
+      t.printed = {}
+      bis("missing")
+      assert.are.equal("Beta: Beta Pre-Raid BiS, read 2026-12-03. Pre-raid note. Beta note", t.printed[1])
+    end)
+
+    -- The page line holds two lines. At the default width, with 6 px a letter (as the stub font strings measure),
+    -- every real version's page line must wrap, word by word, into two lines.
+    it("fits every real version's page line into two lines at the default window width", function()
+      local data = loadAddon({ realData = true }).ns.Data
+      for _, source in ipairs(data.sources) do
+        for _, version in ipairs(source.versions) do
+          local t = loadAddon({ realData = true,
+            saved = { source = source.key, versions = { [source.key] = version.key } } })
+          t.addonLoaded()
+          bis("")
+          local frame, fs = t.mainFrame(), t.mainFrame().fontStrings[3]
+          local perLine = math.floor((frame.width - fs.points[1][4] + fs.points[2][4]) / 6)
+          local lines, used = 1, 0
+          for word in fs.text:gmatch("%S+") do
+            local need = used == 0 and #word or used + 1 + #word
+            if need > perLine then
+              lines, used = lines + 1, #word
+            else
+              used = need
+            end
+          end
+          assert.is_true(lines <= 2, fs.text)
+          assert.is_nil(fs.text:find("..", 1, true), fs.text)
+        end
+      end
     end)
 
     it("shows a source's only version greyed out, by name, so it can't be opened", function()

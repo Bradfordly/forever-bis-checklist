@@ -10,8 +10,9 @@
 -- Entry fields: slot (a key of Core.SLOTS), name, itemID (number, or nil when unknown), source, todo (set whenever
 -- something in the entry is unknown or unconfirmed).
 --
--- Only slot, item and source facts are copied from the pages. Every item ID was checked on 2026-12-14 against the
--- Forever item database at db.icy-veins.com/wow-forever/items/<id>, where each one shows the same item name.
+-- Only slot, item and source facts are copied from the pages. Each version's comment gives the date its list was read
+-- and the date its item IDs were checked against the Forever item database at db.icy-veins.com/wow-forever/items/<id>,
+-- where each one shows the same item name.
 -- An item with a random suffix ("of Shadow Wrath") is listed under its base name, which is what the game calls it;
 -- any copy of it counts as owned, whatever its suffix.
 -- Nothing here is fetched at run time.
@@ -33,10 +34,11 @@ local Data = {
           name = "Raid",
           page = "Raid BiS",
           url = "https://www.wowhead.com/forever/guide/classes/warlock/affliction/bis-gear",
-          -- The page says it was last updated on 2026-12-14. The list is its "Raid BiS" tab: the first item of each
-          -- slot's section, which the page calls the Raid BiS.
+          -- Read on 2026-12-14; the page said it was last updated on 2026-12-14. The list is its "Raid BiS" tab: the
+          -- first item of each slot's section, which the page calls the Raid BiS. Its item IDs were checked on
+          -- 2026-12-14 against db.icy-veins.com/wow-forever/items/<id>.
           retrieved = "2026-12-14",
-          note = "The page's Raid BiS tab showed other items on 2026-12-18; this is the list as read on 2026-12-14",
+          note = "The page's Raid BiS tab showed other items on 2026-12-18",
           list = {
             { slot = "head", name = "Shawl of the Seventh Vision", itemID = 279484,
               source = "Ancient of Decay, Hyjal Summit" },
@@ -125,7 +127,8 @@ local Data = {
         },
         {
           -- Read on 2026-12-18 from the same page: its "Pre-raid Technical" tab, "the best item without raid drops,
-          -- whatever it takes to get it". IDs checked and sources taken as for the Demonheart Set above.
+          -- whatever it takes to get it". Its item IDs were checked on 2026-12-18, and its sources taken as for
+          -- the Demonheart Set above.
           key = "technical",
           name = "Pre-Raid Technical",
           page = "Pre-raid Technical",
@@ -169,8 +172,8 @@ local Data = {
         },
         {
           -- Read on 2026-12-18 from the same page: its "Pre-raid Realistic" tab, "a pre-raid set from dungeons,
-          -- quests, crafting, and Pix Xizzix, with no reputation or PvP grinds". IDs checked and sources taken as for
-          -- the Demonheart Set above.
+          -- quests, crafting, and Pix Xizzix, with no reputation or PvP grinds". Its item IDs were checked on
+          -- 2026-12-18, and its sources taken as for the Demonheart Set above.
           key = "realistic",
           name = "Pre-Raid Realistic",
           page = "Pre-raid Realistic",
@@ -217,14 +220,17 @@ local Data = {
     {
       key = "icyveins",
       name = "Icy Veins",
-      note = "The page's Full Raid BiS table was empty on 2026-12-14 and on 2026-12-18, so it has no version here",
+      note = "No Full Raid version: the page's table was empty on 2026-12-14 and 2026-12-18",
       versions = {
         {
+          -- Read on 2026-12-14; the page said it was last updated on 2026-12-12. The list is its "Complete Pre-Raid
+          -- Best in Slot" table. Its item IDs were checked on 2026-12-14 against
+          -- db.icy-veins.com/wow-forever/items/<id>.
           key = "preraid",
           name = "Complete Pre-Raid",
           page = "Complete Pre-Raid BiS",
           url = "https://www.icy-veins.com/wow-forever/affliction-warlock-ranged-dps-pve-gear-best-in-slot",
-          retrieved = "2026-12-14", -- the page says it was last updated on 2026-12-12
+          retrieved = "2026-12-14",
           list = {
             { slot = "head", name = "Spellweaver's Turban", itemID = 22267,
               source = "General Drakkisath, Upper Blackrock Spire" },
@@ -322,14 +328,14 @@ local Data = {
       name = "Mobalytics",
       versions = {
         {
+          -- Read on 2026-12-13, as the source's comment above says. Its item IDs were checked on 2026-12-14 against
+          -- db.icy-veins.com/wow-forever/items/<id>.
           key = "raid",
           name = "Raid",
           page = "Affliction raid list (preview)",
           retrieved = "2026-12-13",
-          note = "The add-on's first list; three item IDs and two sources since taken from Wowhead, and one ID "
-            .. "confirmed there. "
-            .. "The Mobalytics page address was not recorded. The guide's \"Affliction BiS (With Raid Loot)\" tab "
-            .. "showed other items on 2026-12-18",
+          note = "First list; 3 IDs, 2 sources from Wowhead, 1 ID confirmed there; address not recorded. Guide's "
+            .. "With Raid Loot tab showed other items on 2026-12-18",
           list = {
             { slot = "head", name = "Shawl of the Seventh Vision", itemID = 279484,
               source = "Ancient of Decay, Hyjal Summit" },

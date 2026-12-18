@@ -31,7 +31,7 @@ local MENU_FUNCTIONS = {
 local LEFT = 12 -- left margin of the tabs, the summary and the list
 local RIGHT = 34 -- right margin of the list: room for the scroll bar
 local TABS_TOP, TAB_HEIGHT, TAB_GAP = -28, 22, 4
-local MENU_TOP, MENU_HEIGHT, MENU_WIDTH = -52, 28, 180 -- the version drop-down, under the tabs
+local MENU_TOP, MENU_HEIGHT, MENU_WIDTH = -52, 32, 180 -- the version drop-down, under the tabs
 local MENU_INSET = 16 -- the drop-down template's empty margin on its left
 local HEADER_TOP = -56 - MENU_HEIGHT -- the summary line
 local INFO_TOP, INFO_LINES = -72 - MENU_HEIGHT, 2 -- which page the list is from: up to two lines
@@ -257,11 +257,16 @@ local function summaryText(rows)
   return text
 end
 
--- "Wowhead: Raid BiS, read 2026-12-14", with the version's note, then the source's.
+-- A note without the full stops it may end with: sourceInfo puts its own between the parts.
+local function noStop(text)
+  return (text:gsub("%.+$", ""))
+end
+
+-- "Wowhead: Raid BiS, read 2026-12-14", with the version's note, then the source's, joined by single full stops.
 local function sourceInfo(source, version)
   local text = ("%s: %s, read %s"):format(source.name, version.page, version.retrieved)
-  if version.note then text = text .. ". " .. version.note end
-  if source.note then text = text .. ". " .. source.note end
+  if version.note then text = text .. ". " .. noStop(version.note) end
+  if source.note then text = text .. ". " .. noStop(source.note) end
   return text
 end
 
