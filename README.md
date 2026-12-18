@@ -22,13 +22,14 @@ play.
 | Mobalytics | Raid (the first) | Mobalytics' Affliction raid list (preview); its address was not recorded | The add-on's first list, with its remaining TODOs; three item IDs (278495, 275982, 272438) and the neck's and the signet's sources now come from Wowhead, which also confirmed 280888 | 2026-12-13 |
 | Mobalytics | Pre-Raid | [Affliction Warlock Guide (WoW: Forever)](https://mobalytics.gg/wow-forever/classes/affliction-warlock-guide) | Affliction Pre-Raid BiS (Zero Raid Loot) (page updated 2026-12-17); item IDs matched by name, as the page gives none | 2026-12-18 |
 
-Wowhead and Icy Veins have a WoW: Forever page, so no Classic Era page was needed. Only slot, item and source facts
-are copied. Every item ID was checked against the Forever item database (`db.icy-veins.com/wow-forever/items/<id>`)
-on the date its version was read (2026-12-14, or 2026-12-18 for the versions added then). Entries still marked `todo` have an unknown item ID or an unconfirmed source. The Mobalytics tab is the
-add-on's first list, with these changes from Wowhead: the item IDs of King's Covenant (278495), Warden's Signet of
-Brilliance (275982) and Weakness Analyzer (272438) were filled in, and Demonheart Gloves' 280888 was confirmed. King's
-Covenant and the signet now give Wowhead's sources. The TODOs for those four were cut to what is still unknown:
-King's Covenant's boss and the gloves' tier token drop. The signet and the trinket no longer have a TODO.
+Wowhead and Icy Veins have a WoW: Forever page, so no Classic Era page was needed. Only slot, item and source facts are
+copied. Every item ID was checked against the Forever item database (`db.icy-veins.com/wow-forever/items/<id>`) on the
+date its version was read (2026-12-14, or 2026-12-18 for the versions added then). Entries still marked `todo` have an
+unknown item ID or an unconfirmed source. The Mobalytics tab is the add-on's first list, with these changes from
+Wowhead: the item IDs of King's Covenant (278495), Warden's Signet of Brilliance (275982) and Weakness Analyzer (272438)
+were filled in, and Demonheart Gloves' 280888 was confirmed. King's Covenant and the signet now give Wowhead's sources.
+The TODOs for those four were cut to what is still unknown: King's Covenant's boss and the gloves' tier token drop. The
+signet and the trinket no longer have a TODO.
 
 ## Install
 
@@ -107,10 +108,11 @@ load on Classic Era clients.
 ## Use
 
 - `/bis` opens or closes the window (`/bischecklist` also works). So does a click on the minimap button.
-- `/bis missing` prints what you don't have yet from the selected tab's chosen version, with sources, to chat. An item whose ID
-  the game turned down is marked "not in the game"; one whose count the game could not give is marked "can't check".
-- `/bis check` prints, for each entry of the selected tab's chosen version, what the game says about its item ID: the game's
-  name for it, "not loaded yet" (run it again a moment later), or that the game does not know the ID.
+- `/bis missing` prints what you don't have yet from the selected tab's chosen version, with sources, to chat. An item
+  whose ID the game turned down is marked "not in the game"; one whose count the game could not give is marked "can't
+  check".
+- `/bis check` prints, for each entry of the selected tab's chosen version, what the game says about its item ID: the
+  game's name for it, "not loaded yet" (run it again a moment later), or that the game does not know the ID.
 - Both take a list: `/bis missing icyveins`, `/bis check wowhead`. A list's name or the start of it works too
   (`/bis missing icy`). They use the version chosen on that list's tab. This does not change the selected tab.
 - `/bis minimap` hides or shows the minimap button (`/bis minimap hide`, `/bis minimap show`).
