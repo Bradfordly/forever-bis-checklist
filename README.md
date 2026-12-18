@@ -3,22 +3,28 @@
 Out-of-combat best-in-slot checklist add-on for WoW: Forever.
 
 For each gear slot it shows the best-in-slot item, whether you have it (equipped, in your bags or in your bank),
-and where it drops or how it is crafted. Item tooltips get a "Best in slot (Wowhead): <slot>" line for each list an
-item is on.
+and where it drops or how it is crafted. Item tooltips get a "Best in slot (Wowhead, Raid): <slot>" line for each
+site whose chosen list the item is on.
 
-The lists are for an Affliction Warlock, judged on raid boss DPS (level 60, Horde). Each BiS site's list has its own
-tab in the window. They are static tables in [`BisChecklist/Data.lua`](BisChecklist/Data.lua): nothing is fetched
-while you play.
+The lists are for an Affliction Warlock, judged on raid boss DPS (level 60, Horde). Each BiS site has its own tab in
+the window, and a drop-down under the tabs picks which of that site's lists (versions: raid, pre-raid and so on) the
+tab shows. They are static tables in [`BisChecklist/Data.lua`](BisChecklist/Data.lua): nothing is fetched while you
+play.
 
-| Tab | Page | List used | Read |
-| --- | --- | --- | --- |
-| Wowhead | [Affliction Warlock DPS BiS Gear (WoW: Forever)](https://www.wowhead.com/forever/guide/classes/warlock/affliction/bis-gear) | Raid BiS (page updated 2026-12-14) | 2026-12-14 |
-| Icy Veins | [Affliction Warlock DPS Gear and Best in Slot (WoW: Forever)](https://www.icy-veins.com/wow-forever/affliction-warlock-ranged-dps-pve-gear-best-in-slot) | Complete Pre-Raid BiS: the page has no raid list yet (page updated 2026-12-12) | 2026-12-14 |
-| Mobalytics | Mobalytics' Affliction raid list (preview); its address was not recorded | The add-on's first list, with its remaining TODOs; three item IDs (278495, 275982, 272438) and the neck's and the signet's sources now come from Wowhead, which also confirmed 280888 | 2026-12-13 |
+| Tab | Version (drop-down) | Page | List used | Read |
+| --- | --- | --- | --- | --- |
+| Wowhead | Raid (the first) | [Affliction Warlock DPS BiS Gear (WoW: Forever)](https://www.wowhead.com/forever/guide/classes/warlock/affliction/bis-gear) | Raid BiS (page updated 2026-12-14); the tab showed other items on 2026-12-18 | 2026-12-14 |
+| Wowhead | Demonheart Set | same page | Demonheart Set (page updated 2026-12-17); items not on the Raid BiS list have a TODO for their source | 2026-12-18 |
+| Wowhead | Pre-Raid Technical | same page | Pre-raid Technical; sources as for the Demonheart Set | 2026-12-18 |
+| Wowhead | Pre-Raid Realistic | same page | Pre-raid Realistic; sources as for the Demonheart Set | 2026-12-18 |
+| Icy Veins | Complete Pre-Raid (the first) | [Affliction Warlock DPS Gear and Best in Slot (WoW: Forever)](https://www.icy-veins.com/wow-forever/affliction-warlock-ranged-dps-pve-gear-best-in-slot) | Complete Pre-Raid BiS (page updated 2026-12-12) | 2026-12-14 |
+| Icy Veins | Affordable Pre-Raid | same page | Affordable Pre-Raid BiS. The page's Full Raid BiS table was still empty, so it has no version | 2026-12-18 |
+| Mobalytics | Raid (the first) | Mobalytics' Affliction raid list (preview); its address was not recorded | The add-on's first list, with its remaining TODOs; three item IDs (278495, 275982, 272438) and the neck's and the signet's sources now come from Wowhead, which also confirmed 280888 | 2026-12-13 |
+| Mobalytics | Pre-Raid | [Affliction Warlock Guide (WoW: Forever)](https://mobalytics.gg/wow-forever/classes/affliction-warlock-guide) | Affliction Pre-Raid BiS (Zero Raid Loot) (page updated 2026-12-17); item IDs matched by name, as the page gives none | 2026-12-18 |
 
 Wowhead and Icy Veins have a WoW: Forever page, so no Classic Era page was needed. Only slot, item and source facts
 are copied. Every item ID was checked against the Forever item database (`db.icy-veins.com/wow-forever/items/<id>`)
-on 2026-12-14. Entries still marked `todo` have an unknown item ID or an unconfirmed source. The Mobalytics tab is the
+on the date its version was read (2026-12-14, or 2026-12-18 for the versions added then). Entries still marked `todo` have an unknown item ID or an unconfirmed source. The Mobalytics tab is the
 add-on's first list, with these changes from Wowhead: the item IDs of King's Covenant (278495), Warden's Signet of
 Brilliance (275982) and Weakness Analyzer (272438) were filled in, and Demonheart Gloves' 280888 was confirmed. King's
 Covenant and the signet now give Wowhead's sources. The TODOs for those four were cut to what is still unknown:
@@ -101,17 +107,19 @@ load on Classic Era clients.
 ## Use
 
 - `/bis` opens or closes the window (`/bischecklist` also works). So does a click on the minimap button.
-- `/bis missing` prints what you don't have yet from the selected tab's list, with sources, to chat. An item whose ID
+- `/bis missing` prints what you don't have yet from the selected tab's chosen version, with sources, to chat. An item whose ID
   the game turned down is marked "not in the game"; one whose count the game could not give is marked "can't check".
-- `/bis check` prints, for each entry of the selected tab's list, what the game says about its item ID: the game's
+- `/bis check` prints, for each entry of the selected tab's chosen version, what the game says about its item ID: the game's
   name for it, "not loaded yet" (run it again a moment later), or that the game does not know the ID.
 - Both take a list: `/bis missing icyveins`, `/bis check wowhead`. A list's name or the start of it works too
-  (`/bis missing icy`). This does not change the selected tab.
+  (`/bis missing icy`). They use the version chosen on that list's tab. This does not change the selected tab.
 - `/bis minimap` hides or shows the minimap button (`/bis minimap hide`, `/bis minimap show`).
 - Anything else after `/bis` prints the list of commands and lists.
 
-The window has a tab per list along the top; hover over a tab to see its page, address and date. The title and
-the line under the summary name the selected list's site and page. The selected tab is saved.
+The window has a tab per site along the top; hover over a tab to see its chosen version's page, address and date.
+Under the tabs, a drop-down picks which of the site's lists (versions) the tab shows; for a site with one version it
+is greyed out and shows that version's name. The title and the line under the summary name the selected site and
+the chosen version's page. The selected tab and each tab's version are saved.
 
 Each row is one block: the slot, the item's icon and the item on the first line with its status at the right, then
 where the item comes from and any TODO under the name, wrapped to the window's width, and a faint line before the
@@ -142,7 +150,8 @@ row shows the list's own name. If the game's name differs from the list's, the l
 `/bis check` and `/bis missing` ask the game to load every item of the list they show. An item ID the game turns
 down shows as **Not in game**; an item whose count the game could not give shows as **Can't check**, not Missing.
 
-Settings (selected tab, minimap button position and visibility, window size) are saved per account in
+Settings (selected tab, the version chosen for each list, minimap button position and visibility, window size)
+are saved per account in
 `WTF\Account\<account>\SavedVariables\BisChecklist.lua`.
 
 The game hides Lua errors unless the `scriptErrors` setting is on. So errors in the add-on's own work (opening,
@@ -192,6 +201,11 @@ replaces that. Nothing added since has been checked in game. These assumptions i
   back without the template's `CloseButton`), `UIPanelScrollFrameTemplate` (a plain scroll frame moved by the mouse
   wheel instead), `UIPanelButtonTemplate` for the tabs (plain buttons instead), `SetResizeBounds` (or the older
   `SetMinResize`), and the TOC loading on interface 16001.
+- The version drop-down: `UIDropDownMenuTemplate` and the `UIDropDownMenu_Initialize`, `_CreateInfo`,
+  `_AddButton`, `_SetText`, `_SetWidth`, `_EnableDropDown` and `_DisableDropDown` functions. ForeverAPI lists them in
+  the client's UI code (`Blizzard_SharedXML/Mainline/UIDropDownMenu.lua`); the template and how they behave have not
+  been seen in game. If the client refuses the template or lacks one of the functions, the chosen version's name
+  shows as plain text instead, and the version can't be changed in game (slash commands can't choose one).
 - The minimap button's textures (`MiniMap-TrackingBorder`, the zoom button highlight, and the Curse of Shadow icon)
   and its distance from the minimap's centre (half the minimap's width plus 10 px) on a round minimap.
 - `ITEM_DATA_LOAD_RESULT` reports `false` for an item ID the server does not know. Blizzard's docs say so; it has not

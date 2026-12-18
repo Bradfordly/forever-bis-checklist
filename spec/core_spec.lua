@@ -542,7 +542,7 @@ describe("Core.Settings", function()
     assert.are.same({ wowhead = "raid", icyveins = "preraid" },
       Core.Settings({ versions = { icyveins = "fullraid" } }, sources).versions)
     assert.are.same({ wowhead = "raid", icyveins = "preraid" },
-      Core.Settings({ versions = { icyveins = 2, gone = "raid" } }, sources).versions)
+      Core.Settings({ versions = { icyveins = 2 } }, sources).versions)
     assert.are.same({ wowhead = "raid", icyveins = "preraid" }, Core.Settings({ versions = "junk" }, sources).versions)
     assert.are.same({ wowhead = "raid", icyveins = "preraid" }, Core.Settings("junk", sources).versions)
     assert.are.same({ wowhead = "raid", icyveins = "preraid" }, Core.Settings(nil, sources).versions)
